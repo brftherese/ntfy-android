@@ -1,6 +1,7 @@
 package io.heckel.ntfy.player
 
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
@@ -77,6 +78,11 @@ class NowPlayingActivity : AppCompatActivity() {
         future = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlayerService::class.java))).buildAsync().also { f ->
             f.addListener({
                 controller = runCatching { f.get() }.getOrNull()?.also { it.addListener(listener) }
+                if (controller != null && PlayerService.isVideoLoaded(this)) {
+                    startActivity(Intent(this, VideoActivity::class.java))
+                    finish()
+                    return@addListener
+                }
                 if (controller?.mediaItemCount == 0) PlayerService.loadLast() // the app was killed: bring back the last recording
                 refresh()
             }, MoreExecutors.directExecutor())

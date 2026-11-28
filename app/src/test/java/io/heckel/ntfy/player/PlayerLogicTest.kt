@@ -7,4 +7,7 @@ class PlayerLogicTest {
  @Test fun resumesTwoSecondsBefore(){ assertEquals(98_000,PlayerLogic.resumePosition(100_000,200_000)); assertEquals(0,PlayerLogic.resumePosition(1000,200_000)) }
  @Test fun queueTag(){ val r=PlayerLogic.parse("player,player-id-abcdefgh,player-queue","msg","T","https://infinity.frft.org/music/queue/tok?from=0",100,100); assertTrue(r!!.queue); assertFalse(PlayerLogic.parse("player","msg","T","https://infinity.frft.org/a.mp3",100,100)!!.queue) }
  @Test fun queuePages(){ assertEquals("https://infinity.frft.org/music/queue/tok?from=30",PlayerLogic.queuePage("https://infinity.frft.org/music/queue/tok?from=0",30)) }
+ @Test fun videoActivityTarget(){ assertEquals("VideoActivity",PlayerLogic.activityTarget(true)); assertEquals("NowPlayingActivity",PlayerLogic.activityTarget(false)) }
+ @Test fun videoTag(){ assertTrue(PlayerLogic.parse("player,player-video","msg","T","https://infinity.frft.org/a.mp4",100,100)!!.video); assertFalse(PlayerLogic.parse("player","msg","T","https://infinity.frft.org/a.mp3",100,100)!!.video) }
+ @Test fun repeatIsStillRefused(){ assertFalse(PlayerLogic.repeatAllowed()) }
 }

@@ -42,6 +42,8 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import android.os.Bundle
+import android.os.PowerManager
+import android.app.KeyguardManager
 import io.heckel.ntfy.R
 import io.heckel.ntfy.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +89,13 @@ class PlayerService : MediaSessionService() {
     private var pauseReason: String? = null
     private lateinit var buttons: List<CommandButton>
     private val prefs by lazy { getSharedPreferences("player", MODE_PRIVATE) }
+    private var videoWaiting = false
+    private val videoUnlockReceiver = object : BroadcastReceiver() {
+        // Only the video that was asked for while the phone was locked opens on unlock, and only once.
+        override fun onReceive(context: Context, intent: Intent) {
+            if (videoWaiting && item?.video == true && player.playWhenReady) { videoWaiting = false; maybeShowVideo() }
+        }
+    }
     private val ticker = object : Runnable {
         override fun run() { if (player.isPlaying) { report("playing", force = false); save(); markPlaying(true) }; main.postDelayed(this, 15_000) }
     }
@@ -95,8 +104,11 @@ class PlayerService : MediaSessionService() {
         super.onCreate()
         instance = this
         cache = SimpleCache(File(cacheDir, "player-cache"), LeastRecentlyUsedCacheEvictor(300L * 1024 * 1024), StandaloneDatabaseProvider(this))
-        val dataSource = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(DefaultDataSource.Factory(this))
+        val cached = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(DefaultDataSource.Factory(this))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        // Video streams straight from infinity: a film is gigabytes, and through the 300 MB cache it would only
+        // churn the phone's storage and evict the recordings the cache is for.
+        val dataSource = VideoBypassDataSource.Factory(cached, DefaultDataSource.Factory(this))
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             // Read ahead: Media3's default holds ~13 MB of audio (about 20 s of hi-res) and plays again after 2 s,
@@ -157,7 +169,7 @@ class PlayerService : MediaSessionService() {
             override fun onRepeatModeChanged(repeatMode: Int) { if (repeatMode != Player.REPEAT_MODE_OFF) player.repeatMode = Player.REPEAT_MODE_OFF }
             override fun onShuffleModeEnabledChanged(enabled: Boolean) { if (enabled) player.shuffleModeEnabled = false }
             override fun onPlayerError(error: PlaybackException) {
-                Log.w(TAG, "Playback failed", error); report("error", error.message)
+                Log.w(TAG, "Playback failed", error); report("error", codecError(error))
                 // A queue skips a track that won't play (Qobuz refused it, or the network gave out on it) and goes on,
                 // giving up after three in a row; a recording stops as before.
                 if (queueMode && player.hasNextMediaItem() && failedInARow < 3) {
@@ -224,6 +236,9 @@ class PlayerService : MediaSessionService() {
         // notification manager here: without it the media notification (its controls, the lock-screen
         // buttons) never appears and only the start-up placeholder shows.
         addSession(session)
+        registerReceiver(videoUnlockReceiver, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_SCREEN_ON)
+        })
         main.postDelayed(ticker, 15_000)
     }
 
@@ -269,7 +284,8 @@ class PlayerService : MediaSessionService() {
             ACTION_PLAY -> {
                 val url = i.getStringExtra("url"); val id = i.getStringExtra("id")
                 if (url == null || id == null) { Log.w(TAG, "PLAY without url or id"); stopIfIdle(); return }
-                play(PlayerRequest(url, i.getStringExtra("title") ?: "", id, if (i.hasExtra("start")) i.getIntExtra("start", 0) else null, i.getBooleanExtra("queue", false)))
+                play(PlayerRequest(url, i.getStringExtra("title") ?: "", id, if (i.hasExtra("start")) i.getIntExtra("start", 0) else null,
+                    i.getBooleanExtra("queue", false), i.getIntExtra("video", 0) == 1))
             }
             ACTION_NEXT -> if (ensureItem(autoplay = false)) player.seekToNextMediaItem()
             ACTION_PREVIOUS -> if (ensureItem(autoplay = false)) player.seekToPreviousMediaItem()
@@ -288,7 +304,8 @@ class PlayerService : MediaSessionService() {
         if (request.queue) { playQueue(request, autoplay); return }
         setQueueMode(false); item = request
         player.repeatMode = Player.REPEAT_MODE_OFF; player.shuffleModeEnabled = false
-        prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id).putBoolean("last_queue", false).apply()
+        prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id)
+            .putBoolean("last_queue", false).putBoolean("last_video", request.video).apply()
         player.setMediaItem(MediaItem.Builder().setMediaId(request.id).setUri(request.url)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(request.title).setArtist("infinity").build()).build())
         player.prepare()
@@ -297,6 +314,7 @@ class PlayerService : MediaSessionService() {
         val position = request.start?.times(1000L) ?: PlayerLogic.resumePosition(saved, prefs.getLong("dur_${request.id}", 0))
         if (position > 0) player.seekTo(position)
         player.playWhenReady = autoplay
+        if (request.video) { maybeShowVideo(); return } // never pre-download a film (gigabytes over cellular)
         val spec = DataSpec(Uri.parse(request.url))
         scope.launch { runCatching { CacheWriter(CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(DefaultDataSource.Factory(this@PlayerService)).createDataSource(), spec, null, null).cache() } }
     }
@@ -304,7 +322,7 @@ class PlayerService : MediaSessionService() {
     /** A queue from infinity: fetched (off the main thread), then played as one playlist from its current track. */
     private fun playQueue(request: PlayerRequest, autoplay: Boolean) {
         item = request
-        prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id).putBoolean("last_queue", true).apply()
+        prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id).putBoolean("last_queue", true).putBoolean("last_video", false).apply()
         scope.launch {
             val json = runCatching { fetchJson(request.url) }.getOrElse { Log.w(TAG, "Queue fetch failed", it); null }
             main.post {
@@ -389,7 +407,8 @@ class PlayerService : MediaSessionService() {
     /** The current item, or the last one from where it was left (after STOP or the process died). */
     private fun ensureItem(autoplay: Boolean = true): Boolean {
         if (item != null && player.playbackState != Player.STATE_IDLE) return true
-        val request = item ?: prefs.getString("last_url", null)?.let { url -> prefs.getString("last_id", null)?.let { id -> PlayerRequest(url, prefs.getString("last_title", "") ?: "", id, null, prefs.getBoolean("last_queue", false)) } }
+        val request = item ?: prefs.getString("last_url", null)?.let { url -> prefs.getString("last_id", null)?.let { id -> PlayerRequest(url, prefs.getString("last_title", "") ?: "", id, null,
+            prefs.getBoolean("last_queue", false), prefs.getBoolean("last_video", false)) } }
         if (request == null || !PlayerLogic.allowedUrl(request.url)) return false
         play(request.copy(start = null), autoplay = autoplay)
         return true
@@ -412,7 +431,7 @@ class PlayerService : MediaSessionService() {
         player.clearMediaItems()
         item = null
         setQueueMode(false)
-        prefs.edit().remove("last_url").remove("last_title").remove("last_id").remove("last_queue").apply()
+        prefs.edit().remove("last_url").remove("last_title").remove("last_id").remove("last_queue").remove("last_video").apply()
         markPlaying(false)
         stopIfIdle()
     }
@@ -422,6 +441,26 @@ class PlayerService : MediaSessionService() {
         if (player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED) return
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun maybeShowVideo() {
+        val power = getSystemService(PowerManager::class.java)
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (power?.isInteractive != true || keyguard?.isKeyguardLocked == true) { videoWaiting = true; return }
+        videoWaiting = false
+        startActivity(Intent(this, VideoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
+    private fun codecError(error: PlaybackException): String {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause::class.java.simpleName.contains("DecoderInitializationException")) {
+                val decoder = runCatching { cause::class.java.getField("decoderName").get(cause) as? String }.getOrNull()
+                return "codec ${decoder ?: cause::class.java.simpleName}: ${error.message ?: "decode failed"}"
+            }
+            cause = cause.cause
+        }
+        return error.message ?: error.errorCodeName
     }
 
     /** When it last played (kept current every 15 s while playing, cleared on pause or stop): an update or a crash
@@ -457,7 +496,7 @@ class PlayerService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) { if (!player.playWhenReady) stopSelf() }
 
     override fun onDestroy() {
-        main.removeCallbacks(ticker); instance = null; save()
+        main.removeCallbacks(ticker); runCatching { unregisterReceiver(videoUnlockReceiver) }; instance = null; save()
         scope.cancel(); session.release(); player.release(); cache.release()
         super.onDestroy()
     }
@@ -494,8 +533,10 @@ class PlayerService : MediaSessionService() {
         }
 
         fun startFromPush(c: Context, r: PlayerRequest) {
-            send(c, ACTION_PLAY, Intent().putExtra("url", r.url).putExtra("title", r.title).putExtra("id", r.id).putExtra("queue", r.queue).apply { r.start?.let { putExtra("start", it) } })
+            send(c, ACTION_PLAY, Intent().putExtra("url", r.url).putExtra("title", r.title).putExtra("id", r.id).putExtra("queue", r.queue).putExtra("video", if (r.video) 1 else 0).apply { r.start?.let { putExtra("start", it) } })
         }
+
+        fun isVideoLoaded(c: Context): Boolean = c.getSharedPreferences("player", Context.MODE_PRIVATE).getBoolean("last_video", false)
 
         /** Now Playing opened with nothing loaded (the app was killed, 2026-11-26: "there is no now playing when the
          *  app has been killed"): the last recording comes back paused at its saved place, ready for Play. */

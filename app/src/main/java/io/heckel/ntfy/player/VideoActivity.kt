@@ -1,0 +1,88 @@
+package io.heckel.ntfy.player
+
+import android.app.PictureInPictureParams
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.ui.PlayerView
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+
+/** The video face of the same player/session used by the lock screen, car and watch. */
+@UnstableApi
+class VideoActivity : AppCompatActivity() {
+    private lateinit var playerView: PlayerView
+    private var future: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setBackgroundDrawableResource(android.R.color.black)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        playerView = PlayerView(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            keepScreenOn = true
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        }
+        setContentView(playerView)
+        enterImmersive()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { controller?.pause(); finish() }
+        })
+    }
+
+    override fun onStart() {
+        super.onStart()
+        future = MediaController.Builder(this, SessionToken(this, android.content.ComponentName(this, PlayerService::class.java))).buildAsync().also { f ->
+            f.addListener({
+                controller = runCatching { f.get() }.getOrNull()?.also { playerView.player = it }
+                updatePip()
+                controller?.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) = updatePip()
+                })
+            }, MoreExecutors.directExecutor())
+        }
+        enterImmersive()
+    }
+
+    // Android 12+ enters picture-in-picture by itself when he leaves while it plays, but only if that was set
+    // beforehand; older versions are asked on the way out.
+    private fun updatePip() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            setPictureInPictureParams(PictureInPictureParams.Builder().setAutoEnterEnabled(controller?.isPlaying == true).build())
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in 26..30 && controller?.isPlaying == true) {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        playerView.useController = !isInPictureInPictureMode
+        if (isInPictureInPictureMode) playerView.hideController()
+    }
+
+    override fun onStop() {
+        if (!isInPictureInPictureMode) playerView.player = null
+        controller = null
+        future?.let { MediaController.releaseFuture(it) }
+        future = null
+        super.onStop()
+    }
+
+    private fun enterImmersive() {
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+    }
+}
