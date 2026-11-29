@@ -88,6 +88,7 @@ class PlayerService : MediaSessionService() {
     private val loads = MediaLoadControl.create()
     private lateinit var session: MediaSession
     private lateinit var cache: SimpleCache
+    private lateinit var prefetch: MediaPrefetch
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
     private var item: PlayerRequest? = null
@@ -121,9 +122,11 @@ class PlayerService : MediaSessionService() {
         cache = SimpleCache(File(cacheDir, "player-cache"), LeastRecentlyUsedCacheEvictor(300L * 1024 * 1024), StandaloneDatabaseProvider(this))
         val cached = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(DefaultDataSource.Factory(this))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        // Video streams straight from infinity: a film is gigabytes, and through the 300 MB cache it would only
-        // churn the phone's storage and evict the recordings the cache is for.
-        val dataSource = VideoBypassDataSource.Factory(cached, DefaultDataSource.Factory(this))
+        // Videos and music tracks are saved whole in their own store while they play (own45, MediaPrefetch); the
+        // 300 MB cache stays for recordings, which a film would only push out.
+        prefetch = MediaPrefetch(this, scope)
+        prefetch.sweep()
+        val dataSource = MediaRouteDataSource.Factory(cached, prefetch)
         // libass (own39): ASS/SSA subtitles drawn as their makers styled them (fonts from the MKV, signs where they
         // belong, the karaoke), over the video screen's subtitle area (VideoActivity attaches it). Media3 alone drew
         // nothing from Apothecary Diaries S2E24's track (2026-11-28). The same pieces as the library's
@@ -207,7 +210,7 @@ class PlayerService : MediaSessionService() {
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING) report("buffering")
-                if (state == Player.STATE_ENDED) { report("ended"); item?.let { prefs.edit().remove("pos_${it.id}").apply() }; finish() }
+                if (state == Player.STATE_ENDED) { report("ended"); item?.let { prefs.edit().remove("pos_${it.id}").apply(); if (it.video) prefetch.forget(Uri.parse(it.url)) }; finish() }
             }
             // A seek from the lock screen, the car or Now Playing: infinity hears the new place at once.
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
@@ -222,6 +225,9 @@ class PlayerService : MediaSessionService() {
                     player.pause(); report("ended"); item?.let { prefs.edit().remove("pos_${it.id}").apply() }; finish(); return
                 }
                 if (!queueMode || mediaItem == null) return
+                // A track that played to its end is deleted from the phone; the next ones are being saved (own45).
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) queueUri?.let { prefetch.forget(it) }
+                saveQueueAhead()
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) main.postDelayed({ if (player.isPlaying) failedInARow = 0 }, 5_000)
                 item = item?.copy(id = mediaItem.mediaId, title = mediaItem.mediaMetadata.title?.toString() ?: "")
                 prefs.edit().putString("last_id", mediaItem.mediaId).putString("last_title", item?.title).apply()
@@ -376,7 +382,10 @@ class PlayerService : MediaSessionService() {
         val position = request.start?.times(1000L) ?: PlayerLogic.resumePosition(saved, prefs.getLong("dur_${request.id}", 0))
         if (position > 0) player.seekTo(position)
         player.playWhenReady = autoplay
-        if (request.video) { maybeShowVideo(); return } // never pre-download a film (gigabytes over cellular)
+        // A video is saved whole on the phone as it plays, from where he starts, even on cellular (own45, the owner:
+        // "even on mobile"); it is deleted once watched.
+        if (request.video) { prefetch.play(Uri.parse(request.url)); maybeShowVideo(); return }
+        prefetch.none()
         val spec = DataSpec(Uri.parse(request.url))
         scope.launch { runCatching { CacheWriter(CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(DefaultDataSource.Factory(this@PlayerService)).createDataSource(), spec, null, null).cache() } }
     }
@@ -403,6 +412,7 @@ class PlayerService : MediaSessionService() {
                 player.setMediaItems(items, start, position)
                 player.prepare()
                 player.playWhenReady = autoplay
+                saveQueueAhead()
                 moreIfNearEnd()
             }
         }
@@ -442,9 +452,26 @@ class PlayerService : MediaSessionService() {
                 if (json == null || item?.url != r.url) return@post
                 queueMore = json.optBoolean("more", false)
                 val items = mediaItems(json)
-                if (items.isNotEmpty()) player.addMediaItems(items)
+                if (items.isNotEmpty()) { player.addMediaItems(items); saveQueueAhead() }
             }
         }
+    }
+
+    /** Music (own45): the track playing and the next three are saved whole on the phone, one after another. */
+    private var queueUri: Uri? = null
+    private fun saveQueueAhead() {
+        if (!queueMode || player.mediaItemCount == 0) return
+        val i = player.currentMediaItemIndex
+        fun uri(k: Int) = player.getMediaItemAt(k).localConfiguration?.uri
+        val now = uri(i) ?: return
+        queueUri = now
+        prefetch.play(now, (i + 1 until minOf(i + 4, player.mediaItemCount)).mapNotNull { uri(it) })
+    }
+
+    /** A video stopped 90% of the way through or more counts as watched: its saved copy goes. */
+    private fun forgetIfWatched() {
+        val r = item ?: return
+        if (r.video && PlayerLogic.watched(player.currentPosition, player.duration)) prefetch.forget(Uri.parse(r.url))
     }
 
     /** A queue gets the track buttons (previous/next) and music's audio; a recording keeps back/forward 30 s. */
@@ -478,7 +505,7 @@ class PlayerService : MediaSessionService() {
 
     /** Stopped, not finished: the place is kept for RESUME. */
     private fun stopPlayback() {
-        save()
+        save(); forgetIfWatched(); prefetch.none()
         val ended = player.playbackState == Player.STATE_ENDED
         player.stop()
         if (!ended && item != null) report("stopped")
@@ -489,6 +516,7 @@ class PlayerService : MediaSessionService() {
      *  headset sending PLAY as it connects, a spoken push handing the audio back, RESUME or Now Playing had
      *  started a finished Office over from the top (2026-11-26 13:56: Midday Prayer again and again). */
     private fun finish() {
+        prefetch.none()
         player.stop()
         player.clearMediaItems()
         item = null
@@ -584,7 +612,8 @@ class PlayerService : MediaSessionService() {
         // this one is sent straight away.
         if (item != null && player.playbackState != Player.STATE_ENDED) report("stopped", direct = true)
         main.removeCallbacks(ticker); runCatching { unregisterReceiver(videoUnlockReceiver) }; instance = null; save()
-        scope.cancel(); session.release(); player.release(); cache.release()
+        item?.takeIf { it.video && PlayerLogic.watched(player.currentPosition, player.duration) }?.let { prefetch.forgetNow(Uri.parse(it.url)) }
+        scope.cancel(); session.release(); player.release(); cache.release(); prefetch.release()
         super.onDestroy()
     }
 

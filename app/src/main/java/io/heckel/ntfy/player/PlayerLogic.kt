@@ -23,4 +23,9 @@ object PlayerLogic {
     fun resumePosition(saved: Long, duration: Long): Long = if (saved > 2000 && (duration <= 0 || saved < duration)) saved - 2000 else 0
     fun activityTarget(video: Boolean): String = if (video) "VideoActivity" else "NowPlayingActivity"
     fun repeatAllowed(): Boolean = false
+    /** own45's store: what the phone has free (plus what the store holds) less 8 GB for everything else, 2–40 GB. */
+    fun mediaCacheCap(available: Long): Long = (available - 8L * GB).coerceIn(2L * GB, 40L * GB)
+    /** A video counts as watched (its copy deleted) at its end or once stopped 90% of the way through. */
+    fun watched(positionMs: Long, durationMs: Long): Boolean = durationMs > 0 && positionMs >= durationMs * 9 / 10
+    private const val GB = 1024L * 1024 * 1024
 }
