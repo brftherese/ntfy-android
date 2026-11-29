@@ -20,6 +20,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -166,7 +167,7 @@ class PlayerService : MediaSessionService() {
                 if (originalLang == null || originalLang.startsWith("en") || originalLang == "und") return
                 val english = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }.flatMap { g -> (0 until g.length).map { g to it } }
                     .filter { (g, i) -> g.isTrackSupported(i) && g.getTrackFormat(i).language?.startsWith("en") == true }
-                val pick = english.minByOrNull { (g, i) ->
+                val pick = english.firstOrNull { (g, i) -> g.getTrackFormat(i).label == SUBS_LABEL } ?: english.minByOrNull { (g, i) ->
                     val f = g.getTrackFormat(i)
                     val signs = (f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 || f.label?.contains("sign", true) == true
                     (if (signs) 2 else 0) + (if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) 0 else 1)
@@ -325,7 +326,8 @@ class PlayerService : MediaSessionService() {
                 val url = i.getStringExtra("url"); val id = i.getStringExtra("id")
                 if (url == null || id == null) { Log.w(TAG, "PLAY without url or id"); stopIfIdle(); return }
                 play(PlayerRequest(url, i.getStringExtra("title") ?: "", id, if (i.hasExtra("start")) i.getIntExtra("start", 0) else null,
-                    i.getBooleanExtra("queue", false), i.getIntExtra("video", 0) == 1))
+                    i.getBooleanExtra("queue", false), i.getIntExtra("video", 0) == 1,
+                    i.getStringExtra("subs")?.takeIf { PlayerLogic.allowedUrl(it) }))
             }
             ACTION_NEXT -> if (ensureItem(autoplay = false)) player.seekToNextMediaItem()
             ACTION_PREVIOUS -> if (ensureItem(autoplay = false)) player.seekToPreviousMediaItem()
@@ -345,8 +347,14 @@ class PlayerService : MediaSessionService() {
         setQueueMode(false); item = request
         player.repeatMode = Player.REPEAT_MODE_OFF; player.shuffleModeEnabled = false
         prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id)
-            .putBoolean("last_queue", false).putBoolean("last_video", request.video).apply()
-        player.setMediaItem(MediaItem.Builder().setMediaId(request.id).setUri(request.url)
+            .putBoolean("last_queue", false).putBoolean("last_video", request.video).putString("last_subs", request.subs).apply()
+        // own38: a video's English subtitles made by infinity (its embedded ASS track showed nothing, 2026-11-28),
+        // loaded beside it and chosen in onTracksChanged.
+        val subtitles = request.subs?.let {
+            listOf(MediaItem.SubtitleConfiguration.Builder(Uri.parse(it)).setMimeType(MimeTypes.TEXT_VTT).setLanguage("en")
+                .setLabel(SUBS_LABEL).setId(SUBS_LABEL).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build())
+        } ?: emptyList()
+        player.setMediaItem(MediaItem.Builder().setMediaId(request.id).setUri(request.url).setSubtitleConfigurations(subtitles)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(request.title).setArtist("infinity").build()).build())
         player.prepare()
         val savedAt = prefs.getLong("at_${request.id}", 0)
@@ -362,7 +370,7 @@ class PlayerService : MediaSessionService() {
     /** A queue from infinity: fetched (off the main thread), then played as one playlist from its current track. */
     private fun playQueue(request: PlayerRequest, autoplay: Boolean) {
         item = request
-        prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id).putBoolean("last_queue", true).putBoolean("last_video", false).apply()
+        prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id).putBoolean("last_queue", true).putBoolean("last_video", false).remove("last_subs").apply()
         scope.launch {
             val json = runCatching { fetchJson(request.url) }.getOrElse { Log.w(TAG, "Queue fetch failed", it); null }
             main.post {
@@ -448,7 +456,7 @@ class PlayerService : MediaSessionService() {
     private fun ensureItem(autoplay: Boolean = true): Boolean {
         if (item != null && player.playbackState != Player.STATE_IDLE) return true
         val request = item ?: prefs.getString("last_url", null)?.let { url -> prefs.getString("last_id", null)?.let { id -> PlayerRequest(url, prefs.getString("last_title", "") ?: "", id, null,
-            prefs.getBoolean("last_queue", false), prefs.getBoolean("last_video", false)) } }
+            prefs.getBoolean("last_queue", false), prefs.getBoolean("last_video", false), prefs.getString("last_subs", null)) } }
         if (request == null || !PlayerLogic.allowedUrl(request.url)) return false
         play(request.copy(start = null), autoplay = autoplay)
         return true
@@ -577,6 +585,7 @@ class PlayerService : MediaSessionService() {
         const val ACTION_NEXT = "io.heckel.ntfy.player.NEXT"
         const val ACTION_PREVIOUS = "io.heckel.ntfy.player.PREVIOUS"
         const val EXTRA_FOREGROUND = "io.heckel.ntfy.player.FOREGROUND"
+        const val SUBS_LABEL = "English (infinity)"
         private const val TAG = "NtfyPlayer"
         private val BACK_30 = SessionCommand("io.heckel.ntfy.player.BACK_30", Bundle.EMPTY)
         private val FORWARD_30 = SessionCommand("io.heckel.ntfy.player.FORWARD_30", Bundle.EMPTY)
@@ -597,7 +606,7 @@ class PlayerService : MediaSessionService() {
         }
 
         fun startFromPush(c: Context, r: PlayerRequest) {
-            send(c, ACTION_PLAY, Intent().putExtra("url", r.url).putExtra("title", r.title).putExtra("id", r.id).putExtra("queue", r.queue).putExtra("video", if (r.video) 1 else 0).apply { r.start?.let { putExtra("start", it) } })
+            send(c, ACTION_PLAY, Intent().putExtra("url", r.url).putExtra("title", r.title).putExtra("id", r.id).putExtra("queue", r.queue).putExtra("video", if (r.video) 1 else 0).apply { r.start?.let { putExtra("start", it) }; r.subs?.let { putExtra("subs", it) } })
         }
 
         fun isVideoLoaded(c: Context): Boolean = c.getSharedPreferences("player", Context.MODE_PRIVATE).getBoolean("last_video", false)
