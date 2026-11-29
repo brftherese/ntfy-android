@@ -17,6 +17,14 @@ import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
+import io.github.peerless2012.ass.media.AssHandler
+import io.github.peerless2012.ass.media.AssHandlerConfig
+import io.github.peerless2012.ass.media.kt.withAssMkvSupport
+import io.github.peerless2012.ass.media.kt.withAssSupport
+import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
+import io.github.peerless2012.ass.media.type.AssRenderType
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -115,8 +123,18 @@ class PlayerService : MediaSessionService() {
         // Video streams straight from infinity: a film is gigabytes, and through the 300 MB cache it would only
         // churn the phone's storage and evict the recordings the cache is for.
         val dataSource = VideoBypassDataSource.Factory(cached, DefaultDataSource.Factory(this))
+        // libass (own39): ASS/SSA subtitles drawn as their makers styled them (fonts from the MKV, signs where they
+        // belong, the karaoke), over the video screen's subtitle area (VideoActivity attaches it). Media3 alone drew
+        // nothing from Apothecary Diaries S2E24's track (2026-11-28). The same pieces as the library's
+        // buildWithAssSupport, kept here so the handler reaches the screen and our own data source stays.
+        val ass = AssHandler(AssRenderType.OVERLAY_OPEN_GL, AssHandlerConfig(maxRenderPixels = 1920 * 1080))
+        assHandler = ass
+        val assParsers = AssSubtitleParserFactory(ass)
+        val mediaSources = DefaultMediaSourceFactory(dataSource, DefaultExtractorsFactory().withAssMkvSupport(assParsers, ass))
+            .setSubtitleParserFactory(assParsers)
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setMediaSourceFactory(mediaSources)
+            .setRenderersFactory(DefaultRenderersFactory(this).withAssSupport(ass))
             // Read ahead: Media3's default holds ~13 MB of audio (about 20 s of hi-res) and plays again after 2 s,
             // so a slow connection stalled every 6 s (2026-11-26, VOCES8 in hi-res). Up to 3 minutes or 48 MB ahead,
             // and after a stall it waits for 10 s of audio (30 s was too long a silence, the owner), not stutter.
@@ -131,6 +149,7 @@ class PlayerService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(SKIP_MS).setSeekForwardIncrementMs(SKIP_MS)
             .build()
+        ass.init(player)
         player.addListener(object : Player.Listener {
             // Paused not by his tap: his car or headphones went away, or another app took the audio for good. infinity
             // then gives the ring's clicks back at once (a click after leaving the car must not start the phone's speaker).
@@ -167,10 +186,14 @@ class PlayerService : MediaSessionService() {
                 if (originalLang == null || originalLang.startsWith("en") || originalLang == "und") return
                 val english = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }.flatMap { g -> (0 until g.length).map { g to it } }
                     .filter { (g, i) -> g.isTrackSupported(i) && g.getTrackFormat(i).language?.startsWith("en") == true }
-                val pick = english.firstOrNull { (g, i) -> g.getTrackFormat(i).label == SUBS_LABEL } ?: english.minByOrNull { (g, i) ->
+                // The file's own full ASS track first: libass draws it as made (own39). Then infinity's plain copy
+                // (own38, also in the CC menu should libass fail), then anything else; signs-only tracks last.
+                val pick = english.minByOrNull { (g, i) ->
                     val f = g.getTrackFormat(i)
                     val signs = (f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 || f.label?.contains("sign", true) == true
-                    (if (signs) 2 else 0) + (if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) 0 else 1)
+                    val styled = f.sampleMimeType == MimeTypes.TEXT_SSA || f.codecs == MimeTypes.TEXT_SSA
+                    (if (signs) 8 else 0) + (if (styled) 0 else if (f.label == SUBS_LABEL) 2 else 4) +
+                        (if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) 0 else 1)
                 } ?: return
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
@@ -559,7 +582,8 @@ class PlayerService : MediaSessionService() {
         val text = on(C.TRACK_TYPE_TEXT)?.let { "${it.language} ${it.label ?: ""} (${it.sampleMimeType}/${it.codecs ?: ""})".trim() } ?: "off"
         val offered = tracks.groups.count { it.type == C.TRACK_TYPE_TEXT }
         val unsupported = tracks.groups.count { it.type == C.TRACK_TYPE_TEXT && !it.isSupported }
-        return "audio $audio; subtitles $text; $offered offered, $unsupported unsupported; lines: player ${if (cuesFor == id) playerCues else 0}, screen ${VideoActivity.screenCues(id)}"
+        val libass = assHandler?.let { if (it.track != null) "drawing" else if (it.hasTracks()) "idle" else "none" } ?: "off"
+        return "audio $audio; subtitles $text; libass $libass; $offered offered, $unsupported unsupported; lines: player ${if (cuesFor == id) playerCues else 0}, screen ${VideoActivity.screenCues(id)}"
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) { if (!player.playWhenReady) stopSelf() }
@@ -586,6 +610,8 @@ class PlayerService : MediaSessionService() {
         const val ACTION_PREVIOUS = "io.heckel.ntfy.player.PREVIOUS"
         const val EXTRA_FOREGROUND = "io.heckel.ntfy.player.FOREGROUND"
         const val SUBS_LABEL = "English (infinity)"
+        /** libass's handler for the running player; the video screen attaches its subtitle view to it. */
+        @Volatile var assHandler: AssHandler? = null
         private const val TAG = "NtfyPlayer"
         private val BACK_30 = SessionCommand("io.heckel.ntfy.player.BACK_30", Bundle.EMPTY)
         private val FORWARD_30 = SessionCommand("io.heckel.ntfy.player.FORWARD_30", Bundle.EMPTY)

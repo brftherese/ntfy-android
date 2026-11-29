@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import io.github.peerless2012.ass.media.kt.withAssSupport
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 
@@ -37,6 +38,8 @@ class VideoActivity : AppCompatActivity() {
             // The CC button: Media3 hides it unless asked (own36, 2026-11-28: no way to turn subtitles on).
             setShowSubtitleButton(true)
         }
+        // libass (own39) draws styled ASS subtitles in the subtitle area, above Media3's own lines.
+        PlayerService.assHandler?.let { handler -> playerView.subtitleView?.withAssSupport(handler) }
         setContentView(playerView)
         enterImmersive()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {

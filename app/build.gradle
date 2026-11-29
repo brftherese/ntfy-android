@@ -17,7 +17,7 @@ android {
         minSdkVersion 26
         targetSdkVersion 36
 
-        versionCode 87
+        versionCode 88
         versionName "1.25.3"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -52,7 +52,7 @@ android {
             shrinkResources false
             debuggable false
             applicationIdSuffix ".pebble"
-            versionNameSuffix "-pebble-own38"
+            versionNameSuffix "-pebble-own39"
             // His own key (kept outside the repo): the generic Android Debug certificate,
             // with the ability to install .apk attachments, is what Play Protect flagged.
             // A release must fail signing if his key is unavailable; never substitute another key.
@@ -130,6 +130,9 @@ dependencies {
     implementation "androidx.media3:media3-session:$media3_version"
     implementation "androidx.media3:media3-datasource:$media3_version"
     implementation "androidx.media3:media3-ui:$media3_version"
+    // libass: styled ASS/SSA subtitles with the fonts packed in the MKV (own39, 2026-11-28)
+    implementation "io.github.peerless2012:ass-media:0.5.1"
+    implementation "io.github.peerless2012:ass-kt:0.5.1"
     // Another app's repeat/shuffle (ElevenReader): only the compat controller reads and sets them (Media3 brings it already).
     implementation 'androidx.media:media:1.7.0'
 
