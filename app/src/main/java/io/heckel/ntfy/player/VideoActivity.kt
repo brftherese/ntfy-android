@@ -58,7 +58,7 @@ class VideoActivity : AppCompatActivity() {
         super.onStart()
         future = MediaController.Builder(this, SessionToken(this, android.content.ComponentName(this, PlayerService::class.java))).buildAsync().also { f ->
             f.addListener({
-                controller = runCatching { f.get() }.getOrNull()?.also { playerView.player = it }
+                controller = runCatching { f.get() }.getOrNull()?.also { playerView.player = NamedTracksPlayer(it) }
                 updatePip()
                 controller?.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) = updatePip()
