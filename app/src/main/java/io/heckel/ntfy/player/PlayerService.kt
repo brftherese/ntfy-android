@@ -574,19 +574,21 @@ class PlayerService : MediaSessionService() {
         val json = JSONObject().put("id", r.id).put("title", r.title).put("state", state)
             .put("position_s", player.currentPosition / 1000).put("duration_s", if (player.duration > 0) player.duration / 1000 else 0)
             .put("at_ms", now).apply { if (r.video) put("text", textSummary(r.id)); if (error != null) put("error", error); if (refused != null) put("refused", refused); (reason ?: pauseReason.takeIf { state == "paused" })?.let { put("reason", it) } }.toString()
-        if (direct) {
-            runCatching {
-                http.newCall(Request.Builder().url("$REPORT_URL${r.id}").post(json.toRequestBody("application/json".toMediaType())).build())
-                    .enqueue(object : Callback { override fun onFailure(c: Call, e: java.io.IOException) {}; override fun onResponse(c: Call, x: Response) { x.close() } })
-            }
-            return
+        // A pause, stop or end carries his place (to Nuvio too): one that can't be sent now is kept by Android and
+        // sent once the phone is online again (own47, PlayerReportWorker). Closing, it goes to Android at once.
+        val keep = state == "paused" || state == "stopped" || state == "ended"
+        val url = "$REPORT_URL${r.id}"
+        if (direct && keep) { runCatching { PlayerReportWorker.enqueue(this, r.id, url, json) }; return }
+        val later = { if (keep) runCatching { PlayerReportWorker.enqueue(this, r.id, url, json) } }
+        val callback = object : Callback {
+            override fun onFailure(c: Call, e: java.io.IOException) { later() }
+            override fun onResponse(c: Call, x: Response) { if (x.code >= 500) later(); x.close() }
         }
+        if (direct) { runCatching { http.newCall(Request.Builder().url(url).post(json.toRequestBody("application/json".toMediaType())).build()).enqueue(callback) }; return }
         scope.launch {
             runCatching { File(getExternalFilesDir(null), "player-state.json").writeText(json) }
-            runCatching {
-                http.newCall(Request.Builder().url("$REPORT_URL${r.id}").post(json.toRequestBody("application/json".toMediaType())).build())
-                    .enqueue(object : Callback { override fun onFailure(c: Call, e: java.io.IOException) {}; override fun onResponse(c: Call, x: Response) { x.close() } })
-            }
+            runCatching { http.newCall(Request.Builder().url(url).post(json.toRequestBody("application/json".toMediaType())).build()).enqueue(callback) }
+                .onFailure { later() }
         }
     }
 
