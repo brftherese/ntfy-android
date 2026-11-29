@@ -29,6 +29,8 @@ class VideoActivity : AppCompatActivity() {
             setBackgroundColor(android.graphics.Color.BLACK)
             keepScreenOn = true
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            // The CC button: Media3 hides it unless asked (own36, 2026-11-28: no way to turn subtitles on).
+            setShowSubtitleButton(true)
         }
         setContentView(playerView)
         enterImmersive()

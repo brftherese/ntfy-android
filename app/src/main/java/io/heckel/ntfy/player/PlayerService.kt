@@ -22,6 +22,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
@@ -80,6 +82,7 @@ class PlayerService : MediaSessionService() {
     private val http = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
     private var item: PlayerRequest? = null
     private var lastReport = 0L
+    private var subtitlesChosenFor: String? = null
     private var pausedForSpeech = false
     // A queue (music, own24): the playlist infinity sent, played gapless; near its end infinity is asked for more.
     private var queueMode = false
@@ -142,6 +145,27 @@ class PlayerService : MediaSessionService() {
                 markPlaying(isPlaying)
                 if (!isPlaying && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) return // reported as stopped/ended
                 report(if (isPlaying) "playing" else "paused"); save()
+            }
+            // A video in another language gets English subtitles by itself (own36: Apothecary Diaries played in
+            // Japanese with its English track off). Full subtitles over signs-only; English audio stays as it is.
+            override fun onTracksChanged(tracks: Tracks) {
+                val r = item ?: return
+                if (!r.video || subtitlesChosenFor == r.id) return
+                val audio = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected } ?: return
+                subtitlesChosenFor = r.id
+                val audioLang = (0 until audio.length).firstOrNull { audio.isTrackSelected(it) }?.let { audio.getTrackFormat(it).language }
+                if (audioLang == null || audioLang.startsWith("en") || audioLang == "und") return
+                if (tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) return
+                val english = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }.flatMap { g -> (0 until g.length).map { g to it } }
+                    .filter { (g, i) -> g.isTrackSupported(i) && g.getTrackFormat(i).language?.startsWith("en") == true }
+                val pick = english.minByOrNull { (g, i) ->
+                    val f = g.getTrackFormat(i)
+                    val signs = (f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 || f.label?.contains("sign", true) == true
+                    (if (signs) 2 else 0) + (if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) 0 else 1)
+                } ?: return
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING) report("buffering")
@@ -476,7 +500,7 @@ class PlayerService : MediaSessionService() {
             .putLong("at_${r.id}", System.currentTimeMillis()).apply()
     }
 
-    private fun report(state: String, error: String? = null, force: Boolean = true, reason: String? = null, refused: String? = null) {
+    private fun report(state: String, error: String? = null, force: Boolean = true, reason: String? = null, refused: String? = null, direct: Boolean = false) {
         val r = item ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastReport < 14_000) return
@@ -484,6 +508,13 @@ class PlayerService : MediaSessionService() {
         val json = JSONObject().put("id", r.id).put("title", r.title).put("state", state)
             .put("position_s", player.currentPosition / 1000).put("duration_s", if (player.duration > 0) player.duration / 1000 else 0)
             .put("at_ms", now).apply { if (error != null) put("error", error); if (refused != null) put("refused", refused); (reason ?: pauseReason.takeIf { state == "paused" })?.let { put("reason", it) } }.toString()
+        if (direct) {
+            runCatching {
+                http.newCall(Request.Builder().url("$REPORT_URL${r.id}").post(json.toRequestBody("application/json".toMediaType())).build())
+                    .enqueue(object : Callback { override fun onFailure(c: Call, e: java.io.IOException) {}; override fun onResponse(c: Call, x: Response) { x.close() } })
+            }
+            return
+        }
         scope.launch {
             runCatching { File(getExternalFilesDir(null), "player-state.json").writeText(json) }
             runCatching {
@@ -496,6 +527,9 @@ class PlayerService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) { if (!player.playWhenReady) stopSelf() }
 
     override fun onDestroy() {
+        // Closing the player tells infinity where it stopped (own36): the report's coroutine dies with the scope, so
+        // this one is sent straight away.
+        if (item != null && player.playbackState != Player.STATE_ENDED) report("stopped", direct = true)
         main.removeCallbacks(ticker); runCatching { unregisterReceiver(videoUnlockReceiver) }; instance = null; save()
         scope.cancel(); session.release(); player.release(); cache.release()
         super.onDestroy()
