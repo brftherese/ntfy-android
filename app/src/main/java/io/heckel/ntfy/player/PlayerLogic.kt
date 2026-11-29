@@ -3,7 +3,7 @@ package io.heckel.ntfy.player
 import java.net.URI
 
 /** `queue`: the url is infinity's queue (JSON: items with id, url, title, artist, album; start; more), played through as a playlist (own24, music). */
-data class PlayerRequest(val url: String, val title: String, val id: String, val start: Int?, val queue: Boolean = false, val video: Boolean = false, val subs: String? = null)
+data class PlayerRequest(val url: String, val title: String, val id: String, val start: Int?, val queue: Boolean = false, val video: Boolean = false)
 
 object PlayerLogic {
     private val idPattern = Regex("[A-Za-z0-9_-]{8,64}")
