@@ -202,6 +202,15 @@ class PlayerService : MediaSessionService() {
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                     .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
             }
+            // The player hears of its surface only through the MediaController, as a bare Surface of unknown size
+            // (-1): that would undo the size the video screen gave libass (setVideoViewSize). Runs after libass's own
+            // listener (added first, by ass.init), so the real size stands.
+            override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                if (width > 0 && height > 0) return
+                val size = videoViewSize ?: return
+                if (width == 0 && height == 0) return // the screen let go of its surface: nothing to draw on
+                assHandler?.onSurfaceSizeChanged(size.first, size.second)
+            }
             // Subtitle lines the player itself produced for this video (own37, reported as `text`).
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
                 val id = item?.id ?: return
@@ -633,6 +642,13 @@ class PlayerService : MediaSessionService() {
         const val EXTRA_FOREGROUND = "io.heckel.ntfy.player.FOREGROUND"
         /** libass's handler for the running player; the video screen attaches its subtitle view to it. */
         @Volatile var assHandler: AssHandler? = null
+        /** The video surface's size on screen, which the player itself never learns (own48); main thread. */
+        @Volatile var videoViewSize: Pair<Int, Int>? = null
+        fun setVideoViewSize(width: Int, height: Int) {
+            if (width <= 0 || height <= 0) return
+            videoViewSize = width to height
+            assHandler?.onSurfaceSizeChanged(width, height)
+        }
         private const val TAG = "NtfyPlayer"
         private val BACK_30 = SessionCommand("io.heckel.ntfy.player.BACK_30", Bundle.EMPTY)
         private val FORWARD_30 = SessionCommand("io.heckel.ntfy.player.FORWARD_30", Bundle.EMPTY)

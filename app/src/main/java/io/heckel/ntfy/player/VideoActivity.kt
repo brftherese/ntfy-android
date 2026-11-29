@@ -16,7 +16,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import io.github.peerless2012.ass.media.AssHandler
 import io.github.peerless2012.ass.media.kt.withAssSupport
+import io.github.peerless2012.ass.media.widget.AssSubtitleView
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 
@@ -46,9 +48,13 @@ class VideoActivity : AppCompatActivity() {
                 if (visibility == View.VISIBLE) bars().show(WindowInsetsCompat.Type.systemBars()) else hideBars()
             })
         }
-        // libass (own39) draws styled ASS subtitles in the subtitle area, above Media3's own lines.
-        PlayerService.assHandler?.let { handler -> playerView.subtitleView?.withAssSupport(handler) }
         setContentView(playerView)
+        attachAss()
+        // libass sizes what it draws from the video surface's size. This screen drives the player through a
+        // MediaController, which hands the player a bare Surface whose size it records as unknown (-1), so libass
+        // never got a frame size and drew nothing while reporting "drawing" (own48, 2026-11-29: Apothecary Diaries
+        // S3E3, subtitles selected, none shown). The surface's real size is told to it instead.
+        playerView.videoSurfaceView?.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> PlayerService.setVideoViewSize(v.width, v.height) }
         watchBars()
         enterImmersive()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -56,8 +62,23 @@ class VideoActivity : AppCompatActivity() {
         })
     }
 
+    // libass (own39) draws styled ASS subtitles in the subtitle area, above Media3's own lines. Attached to the
+    // running player's handler, again if the player service was made anew while this screen stayed (own48).
+    private var assAttached: AssHandler? = null
+    private fun attachAss() {
+        val handler = PlayerService.assHandler ?: return
+        val view = playerView.subtitleView ?: return
+        if (assAttached !== handler) {
+            for (i in view.childCount - 1 downTo 0) if (view.getChildAt(i) is AssSubtitleView) view.removeViewAt(i)
+            view.withAssSupport(handler)
+            assAttached = handler
+        }
+        playerView.videoSurfaceView?.let { if (it.width > 0 && it.height > 0) PlayerService.setVideoViewSize(it.width, it.height) }
+    }
+
     override fun onStart() {
         super.onStart()
+        attachAss()
         future = MediaController.Builder(this, SessionToken(this, android.content.ComponentName(this, PlayerService::class.java))).buildAsync().also { f ->
             f.addListener({
                 controller = runCatching { f.get() }.getOrNull()?.also { playerView.player = NamedTracksPlayer(it) }
