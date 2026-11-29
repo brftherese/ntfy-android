@@ -41,6 +41,9 @@ class VideoActivity : AppCompatActivity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             // The CC button: Media3 hides it unless asked (own36, 2026-11-28: no way to turn subtitles on).
             setShowSubtitleButton(true)
+            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                if (visibility == View.VISIBLE) bars().show(WindowInsetsCompat.Type.systemBars()) else hideBars()
+            })
         }
         // libass (own39) draws styled ASS subtitles in the subtitle area, above Media3's own lines.
         PlayerService.assHandler?.let { handler -> playerView.subtitleView?.withAssSupport(handler) }
@@ -100,18 +103,26 @@ class VideoActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    // Full screen with the system bars hidden, the gesture handle too (own39: the old systemUiVisibility flags left
-    // Android 17's white handle over the video, 2026-11-28). A swipe from the edge shows them for a moment.
+    // Full screen with the system bars hidden, the gesture handle too. own39 only asked to hide them, and on his
+    // phone (Android 17) the bar stayed as a "transient" reveal for good: Android ends that state only when the app
+    // asks for the bars to show (2026-11-28). So the bars follow the player's controls, as YouTube's do: shown with
+    // them, hidden when they fade; a hide always follows a show, which clears any reveal left standing.
     private fun enterImmersive() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
-        }
+        bars().systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (!playerView.isControllerFullyVisible) hideBars()
+    }
+
+    private fun bars() = WindowCompat.getInsetsController(window, window.decorView)
+    private val hideNow = Runnable { if (!playerView.isControllerFullyVisible) bars().hide(WindowInsetsCompat.Type.systemBars()) }
+    private fun hideBars() {
+        playerView.removeCallbacks(hideNow)
+        bars().show(WindowInsetsCompat.Type.systemBars())
+        playerView.postDelayed(hideNow, 150)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
