@@ -17,6 +17,11 @@ import com.google.common.util.concurrent.MoreExecutors
 /** The video face of the same player/session used by the lock screen, car and watch. */
 @UnstableApi
 class VideoActivity : AppCompatActivity() {
+    companion object {
+        @Volatile private var cuesFor: String? = null
+        @Volatile private var cues = 0
+        fun screenCues(id: String) = if (cuesFor == id) cues else 0
+    }
     private lateinit var playerView: PlayerView
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -47,6 +52,12 @@ class VideoActivity : AppCompatActivity() {
                 updatePip()
                 controller?.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) = updatePip()
+                    // Subtitle lines that reached this screen (own37), reported beside the player's own count.
+                    override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                        val id = controller?.currentMediaItem?.mediaId ?: return
+                        if (cuesFor != id) { cuesFor = id; cues = 0 }
+                        if (cueGroup.cues.isNotEmpty()) cues++
+                    }
                 })
             }, MoreExecutors.directExecutor())
         }

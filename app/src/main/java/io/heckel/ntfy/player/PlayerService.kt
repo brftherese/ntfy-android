@@ -83,6 +83,8 @@ class PlayerService : MediaSessionService() {
     private var item: PlayerRequest? = null
     private var lastReport = 0L
     private var subtitlesChosenFor: String? = null
+    private var cuesFor: String? = null
+    private var playerCues = 0
     private var pausedForSpeech = false
     // A queue (music, own24): the playlist infinity sent, played gapless; near its end infinity is asked for more.
     private var queueMode = false
@@ -146,16 +148,22 @@ class PlayerService : MediaSessionService() {
                 if (!isPlaying && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) return // reported as stopped/ended
                 report(if (isPlaying) "playing" else "paused"); save()
             }
-            // A video in another language gets English subtitles by itself (own36: Apothecary Diaries played in
-            // Japanese with its English track off). Full subtitles over signs-only; English audio stays as it is.
+            // A video whose original language isn't English plays in that language with full English subtitles
+            // (own36: Apothecary Diaries played in Japanese with its English track off). own37: the original is the
+            // file's first audio track. Media3 had picked the English dub by the phone's language, so own36 saw
+            // English audio and left the subtitles off (2026-11-28, S2E24; he had chosen Japanese himself at 17:25).
+            // An English original, or no English subtitles, leaves the audio as it is. Chosen once per video, so
+            // his own track changes stand.
             override fun onTracksChanged(tracks: Tracks) {
                 val r = item ?: return
                 if (!r.video || subtitlesChosenFor == r.id) return
-                val audio = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected } ?: return
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (audioGroups.none { it.isSelected }) return
                 subtitlesChosenFor = r.id
-                val audioLang = (0 until audio.length).firstOrNull { audio.isTrackSelected(it) }?.let { audio.getTrackFormat(it).language }
-                if (audioLang == null || audioLang.startsWith("en") || audioLang == "und") return
-                if (tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) return
+                val original = audioGroups.firstOrNull { it.isSupported } ?: return
+                val originalTrack = (0 until original.length).first { original.isTrackSupported(it) }
+                val originalLang = original.getTrackFormat(originalTrack).language
+                if (originalLang == null || originalLang.startsWith("en") || originalLang == "und") return
                 val english = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }.flatMap { g -> (0 until g.length).map { g to it } }
                     .filter { (g, i) -> g.isTrackSupported(i) && g.getTrackFormat(i).language?.startsWith("en") == true }
                 val pick = english.minByOrNull { (g, i) ->
@@ -164,8 +172,16 @@ class PlayerService : MediaSessionService() {
                     (if (signs) 2 else 0) + (if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) 0 else 1)
                 } ?: return
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(original.mediaTrackGroup, originalTrack))
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                     .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
+            }
+            // Subtitle lines the player itself produced for this video (own37, reported as `text`).
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                val id = item?.id ?: return
+                if (cuesFor != id) { cuesFor = id; playerCues = 0 }
+                if (cueGroup.cues.isNotEmpty()) playerCues++
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING) report("buffering")
@@ -507,7 +523,7 @@ class PlayerService : MediaSessionService() {
         lastReport = now
         val json = JSONObject().put("id", r.id).put("title", r.title).put("state", state)
             .put("position_s", player.currentPosition / 1000).put("duration_s", if (player.duration > 0) player.duration / 1000 else 0)
-            .put("at_ms", now).apply { if (error != null) put("error", error); if (refused != null) put("refused", refused); (reason ?: pauseReason.takeIf { state == "paused" })?.let { put("reason", it) } }.toString()
+            .put("at_ms", now).apply { if (r.video) put("text", textSummary(r.id)); if (error != null) put("error", error); if (refused != null) put("refused", refused); (reason ?: pauseReason.takeIf { state == "paused" })?.let { put("reason", it) } }.toString()
         if (direct) {
             runCatching {
                 http.newCall(Request.Builder().url("$REPORT_URL${r.id}").post(json.toRequestBody("application/json".toMediaType())).build())
@@ -522,6 +538,20 @@ class PlayerService : MediaSessionService() {
                     .enqueue(object : Callback { override fun onFailure(c: Call, e: java.io.IOException) {}; override fun onResponse(c: Call, x: Response) { x.close() } })
             }
         }
+    }
+
+    /** For a video: audio language, the subtitle track on (or off), and how many subtitle lines reached the player and
+     *  the video screen. Subtitles selected but never seen (2026-11-28) are traced from this. */
+    private fun textSummary(id: String): String {
+        val tracks = player.currentTracks
+        fun on(type: Int) = tracks.groups.filter { it.type == type }.firstNotNullOfOrNull { g ->
+            (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) }
+        }
+        val audio = on(C.TRACK_TYPE_AUDIO)?.let { "${it.language}/${it.sampleMimeType?.substringAfter('/')}" } ?: "none"
+        val text = on(C.TRACK_TYPE_TEXT)?.let { "${it.language} ${it.label ?: ""} (${it.sampleMimeType}/${it.codecs ?: ""})".trim() } ?: "off"
+        val offered = tracks.groups.count { it.type == C.TRACK_TYPE_TEXT }
+        val unsupported = tracks.groups.count { it.type == C.TRACK_TYPE_TEXT && !it.isSupported }
+        return "audio $audio; subtitles $text; $offered offered, $unsupported unsupported; lines: player ${if (cuesFor == id) playerCues else 0}, screen ${VideoActivity.screenCues(id)}"
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) { if (!player.playWhenReady) stopSelf() }
