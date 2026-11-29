@@ -85,6 +85,7 @@ import java.util.concurrent.TimeUnit
 @UnstableApi
 class PlayerService : MediaSessionService() {
     private lateinit var player: ExoPlayer
+    private val loads = MediaLoadControl.create()
     private lateinit var session: MediaSession
     private lateinit var cache: SimpleCache
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -132,6 +133,7 @@ class PlayerService : MediaSessionService() {
         val assParsers = AssSubtitleParserFactory(ass)
         val mediaSources = DefaultMediaSourceFactory(dataSource, DefaultExtractorsFactory().withAssMkvSupport(assParsers, ass))
             .setSubtitleParserFactory(assParsers)
+        // Read ahead (2026-11-26): audio up to 3 minutes or 48 MB and 10 s after a stall; video more (MediaLoadControl).
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSources)
             .setRenderersFactory(DefaultRenderersFactory(this).withAssSupport(ass))
@@ -139,11 +141,7 @@ class PlayerService : MediaSessionService() {
             // so a slow connection stalled every 6 s (2026-11-26, VOCES8 in hi-res). Up to 3 minutes or 48 MB ahead,
             // and after a stall it waits for 10 s of audio (30 s was too long a silence, the owner), not stutter.
             // Quality stays as he chose ("buffering instead of just dropping the quality").
-            .setLoadControl(DefaultLoadControl.Builder()
-                .setBufferDurationsMs(60_000, 180_000, 2_500, 10_000)
-                .setTargetBufferBytes(48 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .build())
+            .setLoadControl(loads)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -366,7 +364,7 @@ class PlayerService : MediaSessionService() {
         if (!PlayerLogic.allowedUrl(request.url)) { Log.w(TAG, "Refused player URL ${request.url}"); stopIfIdle(); return }
         save()
         if (request.queue) { playQueue(request, autoplay); return }
-        setQueueMode(false); item = request
+        setQueueMode(false); item = request; loads.video = request.video
         player.repeatMode = Player.REPEAT_MODE_OFF; player.shuffleModeEnabled = false
         prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id)
             .putBoolean("last_queue", false).putBoolean("last_video", request.video).apply()
@@ -385,7 +383,7 @@ class PlayerService : MediaSessionService() {
 
     /** A queue from infinity: fetched (off the main thread), then played as one playlist from its current track. */
     private fun playQueue(request: PlayerRequest, autoplay: Boolean) {
-        item = request
+        item = request; loads.video = false
         prefs.edit().putString("last_url", request.url).putString("last_title", request.title).putString("last_id", request.id).putBoolean("last_queue", true).putBoolean("last_video", false).remove("last_subs").apply() // last_subs: own38's, gone
         scope.launch {
             val json = runCatching { fetchJson(request.url) }.getOrElse { Log.w(TAG, "Queue fetch failed", it); null }
