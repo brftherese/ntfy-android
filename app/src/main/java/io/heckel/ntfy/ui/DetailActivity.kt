@@ -310,6 +310,7 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         adapter = DetailAdapter(this, lifecycleScope, repository, onNotificationClick, onNotificationLongClick)
         mainList = findViewById(R.id.detail_notification_list)
         mainList.adapter = adapter
+        adapter.onReplyBoxChanged = { open, item -> onReplyBoxChanged(open, item) }
         
         // Apply window insets to ensure content is not covered by navigation bar
         mainList.clipToPadding = false
@@ -409,6 +410,46 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
         setupPublishUI()
     }
 
+    // The card whose Answer box is open, if any. While it is open the topic's message bar is
+    // hidden: it sat right over the box above the keyboard and looked like the place to type
+    // (the owner, 2026-12-02: "the line's new message box appears deceivingly over it").
+    private var replyItem: View? = null
+
+    private fun onReplyBoxChanged(open: Boolean, item: View) {
+        if (open) {
+            replyItem = item
+            if (this::messageBar.isInitialized) messageBar.visibility = View.GONE
+            scrollReplyIntoView()
+        } else if (replyItem === item) {
+            replyItem = null
+            if (this::messageBar.isInitialized && repository.getMessageBarEnabled()) messageBar.visibility = View.VISIBLE
+        }
+    }
+
+    private fun scrollReplyIntoView() {
+        // After the keyboard has resized the list, bring the open card's bottom (its box) into view.
+        mainList.postDelayed({
+            val item = replyItem ?: return@postDelayed
+            val overflow = item.bottom - (mainList.height - mainList.paddingBottom)
+            if (overflow > 0) mainList.smoothScrollBy(0, overflow)
+        }, 150)
+    }
+
+    private var keyboardShown = false
+    private fun onKeyboardChanged(shown: Boolean) {
+        if (shown == keyboardShown) return
+        keyboardShown = shown
+        if (shown) { if (replyItem != null) scrollReplyIntoView(); return }
+        // Keyboard put away with nothing typed: the box closes and the message bar comes back.
+        val item = replyItem ?: return
+        val box = item.findViewById<View>(R.id.detail_item_reply_box)
+        val text = item.findViewById<android.widget.EditText>(R.id.detail_item_reply_text)
+        if (text.text.isNullOrBlank()) {
+            box.visibility = View.GONE
+            onReplyBoxChanged(false, item)
+        }
+    }
+
     private fun setupPublishUI() {
         fab = findViewById(R.id.detail_fab)
         messageBar = findViewById(R.id.detail_message_bar)
@@ -439,6 +480,7 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                 // Use the larger of navigation bar or keyboard height
                 val bottomPadding = maxOf(systemBars.bottom, ime.bottom)
                 view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, bottomPadding)
+                onKeyboardChanged(insets.isVisible(WindowInsetsCompat.Type.ime()))
                 insets
             }
         } else {

@@ -48,12 +48,15 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
     ListAdapter<Notification, DetailAdapter.DetailViewHolder>(TopicDiffCallback) {
     private val markwon: Markwon = MarkwonFactory.createForMessage(activity)
     val selected = mutableSetOf<String>() // Notification IDs
+    // Told when a card's Answer box opens (true) or closes (false), with the card's view: the
+    // screen hides the topic's own message bar meanwhile, so it never sits over the box (2026-12-02).
+    var onReplyBoxChanged: ((Boolean, View) -> Unit)? = null
 
     /* Creates and inflates view and return TopicViewHolder. */
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DetailViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.fragment_detail_item, parent, false)
-        return DetailViewHolder(activity, lifecycleScope, repository, markwon, view, selected, onClick, onLongClick)
+        return DetailViewHolder(activity, lifecycleScope, repository, markwon, view, selected, onClick, onLongClick) { open, item -> onReplyBoxChanged?.invoke(open, item) }
     }
 
     /* Gets current topic and uses it to bind view. */
@@ -88,7 +91,8 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
         itemView: View,
         private val selected: Set<String>,
         val onClick: (Notification) -> Unit,
-        val onLongClick: (Notification) -> Unit
+        val onLongClick: (Notification) -> Unit,
+        private val onReplyBoxChanged: (Boolean, View) -> Unit
     ) :
         RecyclerView.ViewHolder(itemView) {
         private var notification: Notification? = null
@@ -259,6 +263,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
             actionsFlow.allViews.forEach { actionsFlow.removeView(it) }
             actionsWrapperView.removeAllViews()
             actionsWrapperView.addView(actionsFlow)
+            if (replyBox.visibility == View.VISIBLE) onReplyBoxChanged(false, itemView)
             replyBox.visibility = View.GONE
             replyText.text.clear()
         }
@@ -567,6 +572,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
 
         private fun openReplyBox(context: Context, notification: Notification, action: Action) {
             replyBox.visibility = View.VISIBLE
+            onReplyBoxChanged(true, itemView)
             replyText.hint = action.label
             replyText.requestFocus()
             val keyboard = context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
@@ -578,6 +584,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
                 keyboard.hideSoftInputFromWindow(replyText.windowToken, 0)
                 replyText.text.clear()
                 replyBox.visibility = View.GONE
+                onReplyBoxChanged(false, itemView)
                 Toast.makeText(context, "Sent", Toast.LENGTH_SHORT).show()
             }
         }
