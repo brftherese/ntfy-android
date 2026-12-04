@@ -79,6 +79,21 @@
                 <action android:name="android.service.notification.NotificationListenerService"/>
             </intent-filter>
         </service>
+        <!-- Pebble build: claude.ai for infinity (2026-12-03): calls made from the phone, signed in here by him -->
+        <receiver android:name=".watch.ClaudeRelayReceiver" android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="io.heckel.ntfy.pebble.CLAUDE_RELAY"/>
+            </intent-filter>
+        </receiver>
+        <activity android:name=".watch.ClaudeSignInActivity" android:exported="true" android:label="Sign in to claude.ai"
+                android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="infinity-claude"/>
+            </intent-filter>
+        </activity>
         <receiver android:name=".watch.WatchConfigReceiver" android:exported="true" android:permission="android.permission.DUMP">
             <intent-filter>
                 <action android:name="io.heckel.ntfy.pebble.WATCH_CONFIG"/>
