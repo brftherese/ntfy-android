@@ -319,6 +319,7 @@
 
     <!-- Notification popup -->
     <string name="notification_popup_action_open">Open</string>
+    <string name="notification_popup_action_open_on_watch">Open on watch</string>
     <string name="notification_popup_action_browse">Browse</string>
     <string name="notification_popup_action_download">Download</string>
     <string name="notification_popup_action_cancel">Cancel</string>
