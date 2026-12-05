@@ -448,8 +448,14 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, attachment.name)
-                    if (attachment.type != null) {
-                        put(MediaStore.MediaColumns.MIME_TYPE, attachment.type)
+                    // The file's own name decides its type: Android adds the type's extension to a name that
+                    // doesn't match it, so a .skill (a zip inside) was saved as .zip, which claude.ai refuses
+                    // (the owner, 2026-12-05). An extension Android doesn't know is saved as octet-stream, kept as is.
+                    val ext = attachment.name.substringAfterLast('.', "").lowercase()
+                    val byName = if (ext.isNotEmpty()) android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
+                    val type = byName ?: if (ext.isNotEmpty()) "application/octet-stream" else attachment.type
+                    if (type != null) {
+                        put(MediaStore.MediaColumns.MIME_TYPE, type)
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)

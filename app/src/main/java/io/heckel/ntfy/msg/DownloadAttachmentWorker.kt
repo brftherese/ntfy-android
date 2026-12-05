@@ -138,7 +138,9 @@ class DownloadAttachmentWorker(private val context: Context, params: WorkerParam
         }
         // Pebble build: .pbw/.pbz/.pbl are zips inside, so the server says application/zip,
         // but Core's Pebble app only opens them as application/octet-stream.
-        val pebbleFile = Regex("""\.(pbw|pbz|pbl)$""", RegexOption.IGNORE_CASE).containsMatchIn(attachment.name)
+        // A claude.ai .skill is a zip too: saved as application/zip, Android named it .zip, which claude.ai refuses
+        // (the owner, 2026-12-05). As octet-stream it keeps its name.
+        val pebbleFile = Regex("""\.(pbw|pbz|pbl|skill)$""", RegexOption.IGNORE_CASE).containsMatchIn(attachment.name)
         val mimeType = if (pebbleFile) {
             "application/octet-stream"
         } else if (response.headers["Content-Type"] != null) {
