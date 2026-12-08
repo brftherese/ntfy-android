@@ -13,6 +13,8 @@ import io.heckel.ntfy.util.Log
 class CommunicationDeviceSession(private val context: Context) {
     private var changed = false
     private var oldMode = AudioManager.MODE_NORMAL
+    /** Whether a Bluetooth call device is ours now. */
+    val routed get() = changed
 
     fun start(): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return "phone"

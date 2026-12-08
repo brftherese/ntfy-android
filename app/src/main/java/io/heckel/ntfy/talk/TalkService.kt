@@ -18,7 +18,9 @@ import kotlin.concurrent.thread
 class TalkService : Service() {
     @Volatile private var socket: WebSocket? = null
     @Volatile private var running = false
-    private var reconnect = false
+    /** When the connection dropped, while it is being got back (0 = connected). */
+    private var droppedAt = 0L
+    private var attempt = 0
     private val playback = LinkedBlockingQueue<ByteArray>()
     private var recordThread: Thread? = null
     private var playThread: Thread? = null
@@ -54,7 +56,30 @@ class TalkService : Service() {
         pausedPlayer = AudioPauseController.pause(this)
         requestFocus()
         watchPlayback()
-        connect(url, secret, false)
+        watchDevices()
+        droppedAt = 0L; attempt = 0
+        connect(url, secret)
+    }
+
+    /**
+     * The car (or a headset) connecting mid-Talk takes her voice and his microphone; its going drops back to
+     * the phone. Until own60 the route was chosen once, at the start.
+     */
+    private var deviceWatch: AudioDeviceCallback? = null
+    private fun watchDevices() {
+        val manager = getSystemService(AUDIO_SERVICE) as AudioManager
+        deviceWatch = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                if (running && !communicationDevice.routed && added.any { TalkPolicy.callDevice(it.type) }) communicationDevice.start()
+            }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+                if (running && communicationDevice.routed && removed.any { TalkPolicy.callDevice(it.type) }) { communicationDevice.release(); communicationDevice.start() }
+            }
+        }.also { manager.registerAudioDeviceCallback(it, Handler(Looper.getMainLooper())) }
+    }
+    private fun unwatchDevices() {
+        deviceWatch?.let { runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) } }
+        deviceWatch = null
     }
 
     /**
@@ -80,29 +105,48 @@ class TalkService : Service() {
         playbackWatch = null
     }
 
-    private fun connect(url: String, secret: String, retry: Boolean) {
+    private fun connect(url: String, secret: String) {
         val request = Request.Builder().url(url).addHeader("Authorization", "Bearer $secret").build()
         socket = OkHttpClient.Builder().build().newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                reconnect = false
+                if (ws !== socket) { ws.close(1000, "stale"); return }
+                if (droppedAt != 0L) { TalkOverlay.notice("Back"); updateNotification("Connected") }
+                droppedAt = 0L; attempt = 0
                 ws.send(org.json.JSONObject().put("audio_format", "duplex16").put("client", "ntfy-talk/${io.heckel.ntfy.BuildConfig.VERSION_NAME}").put("session", session).toString())
                 startAudio(ws); updateNotification("Connected")
             }
             override fun onMessage(ws: WebSocket, text: String) {
+                if (ws !== socket) return
                 val event = TalkEventParser.parse(text) ?: return
                 machine.event(event); TalkOverlay.update(machine.ui)
                 // Ready to listen: the rising chime, once a Talk (a reconnect stays quiet), ahead of anything she says.
                 if (event is TalkEvent.Text && event.type == "config" && !chimed) { chimed = true; playback.offer(TalkChime.ready()) }
                 if (machine.ended) stopTalk()
                             }
-            override fun onMessage(ws: WebSocket, bytes: ByteString) { playback.offer(bytes.toByteArray()) }
+            override fun onMessage(ws: WebSocket, bytes: ByteString) { if (ws === socket) playback.offer(bytes.toByteArray()) }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (running && !retry && !reconnect) { reconnect = true; Handler(Looper.getMainLooper()).postDelayed({ connect(url, secret, true) }, 300) }
-                else if (running) { TalkOverlay.notice("Connection lost"); stopTalk() }
+                if (ws !== socket || !running) return
+                // Refused (unpaired or revoked): retrying can't help.
+                if (response?.code == 401 || response?.code == 403) { TalkOverlay.notice("Talk isn't paired"); stopTalk(); return }
+                dropped(url, secret)
             }
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) { if (running) stopTalk() }
+            // A plain close from the server comes after its hangup; anything else (a restart) is a drop.
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) { if (ws === socket && running) { if (code == 1000) stopTalk() else dropped(url, secret) } }
         })
         Handler(Looper.getMainLooper()).postDelayed({ if (running && socket != null && !audioStarted) { TalkOverlay.notice("Could not connect"); stopTalk() } }, 10_000)
+    }
+
+    /**
+     * The connection went (an infinity deploy restart, the network changing, a tunnel blip): try again for up to
+     * TalkPolicy.RECONNECT_MS, backing off, keeping the same conversation. Until own60 it tried once, after 0.3 s,
+     * so a restart during a long Talk ended it.
+     */
+    private fun dropped(url: String, secret: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (droppedAt == 0L) { droppedAt = now; flushPlayback(); TalkOverlay.notice("Reconnecting…"); updateNotification("Reconnecting…") }
+        val delay = TalkPolicy.reconnectDelay(attempt++, now - droppedAt) ?: run { TalkOverlay.notice("Connection lost"); stopTalk(); return }
+        socket = null
+        Handler(Looper.getMainLooper()).postDelayed({ if (running && socket == null) connect(url, secret) }, delay)
     }
 
     private var audioStarted = false
@@ -179,6 +223,7 @@ class TalkService : Service() {
         runCatching { recorder?.stop() }
         recordThread?.interrupt(); playThread?.interrupt(); playback.clear()
         unwatchPlayback()
+        unwatchDevices()
         focus?.let { audio?.abandonAudioFocusRequest(it) }
         communicationDevice.release()
         // Ended for a player push: what Talk paused stays paused, since the new playback takes over.

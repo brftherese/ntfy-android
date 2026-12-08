@@ -77,6 +77,13 @@ object TalkPolicy {
     /** Audio that ends a Talk when it starts: music, books, video and games; never Maps' spoken directions,
      *  notification sounds, ringtones or a call (android.media.AudioAttributes usage numbers). */
     fun endsTalk(usage: Int): Boolean = usage == 1 /* MEDIA */ || usage == 14 /* GAME */
+    /** A Bluetooth call device: the car's or a headset's (AudioDeviceInfo TYPE_BLUETOOTH_SCO, TYPE_BLE_HEADSET). */
+    fun callDevice(type: Int): Boolean = type == 7 || type == 26
+    /** How long a dropped Talk keeps trying: longer than an infinity deploy restart. */
+    const val RECONNECT_MS = 90_000L
+    /** The wait before reconnect attempt n (0.5, 1, 2, 4, then every 5 s), or null once the window has passed. */
+    fun reconnectDelay(attempt: Int, sinceDrop: Long): Long? =
+        if (sinceDrop >= RECONNECT_MS) null else minOf(500L shl minOf(attempt, 4), 5_000L)
 }
 
 object TalkPrefs {

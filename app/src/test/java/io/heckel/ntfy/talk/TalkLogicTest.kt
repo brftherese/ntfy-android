@@ -39,6 +39,16 @@ class TalkLogicTest {
         org.junit.Assert.assertTrue(TalkPolicy.endsTalk(14))  // USAGE_GAME
         listOf(0, 2, 5, 6, 12, 16).forEach { org.junit.Assert.assertFalse("usage $it", TalkPolicy.endsTalk(it)) }
     }
+    @Test fun aDroppedTalkRetriesWithBackoffForNinetySeconds() {
+        org.junit.Assert.assertEquals(listOf(500L, 1000L, 2000L, 4000L, 5000L, 5000L), (0..5).map { TalkPolicy.reconnectDelay(it, 1_000)!! })
+        org.junit.Assert.assertNotNull(TalkPolicy.reconnectDelay(20, 89_999))
+        org.junit.Assert.assertNull(TalkPolicy.reconnectDelay(20, 90_000))
+    }
+    @Test fun carAndHeadsetAreCallDevices() {
+        org.junit.Assert.assertTrue(TalkPolicy.callDevice(7))   // TYPE_BLUETOOTH_SCO
+        org.junit.Assert.assertTrue(TalkPolicy.callDevice(26))  // TYPE_BLE_HEADSET
+        listOf(1, 2, 8, 3, 22).forEach { org.junit.Assert.assertFalse("type $it", TalkPolicy.callDevice(it)) }  // earpiece, speaker, A2DP, wired, USB
+    }
     @Test fun chimesAreShortAndQuiet() {
         for (pcm in listOf(TalkChime.ready(), TalkChime.ended())) {
             val seconds = pcm.size / 2.0 / TalkChime.RATE
