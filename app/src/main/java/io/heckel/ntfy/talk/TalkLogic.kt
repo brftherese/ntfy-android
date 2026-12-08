@@ -79,6 +79,12 @@ object TalkPolicy {
     fun endsTalk(usage: Int): Boolean = usage == 1 /* MEDIA */ || usage == 14 /* GAME */
     /** A Bluetooth call device: the car's or a headset's (AudioDeviceInfo TYPE_BLUETOOTH_SCO, TYPE_BLE_HEADSET). */
     fun callDevice(type: Int): Boolean = type == 7 || type == 26
+    /** A car's hands-free (by its Bluetooth name: his is "TOYOTA Corolla"), not earbuds or a headset. */
+    private val CAR = Regex("(?i)\\b(toyota|lexus|honda|acura|ford|sync|lincoln|chevrolet|chevy|gmc|cadillac|buick|uconnect|jeep|dodge|chrysler|ram|subaru|mazda|nissan|infiniti|hyundai|kia|genesis|volkswagen|vw|audi|bmw|mini|mercedes|volvo|tesla|car|carplay|android auto|my car)\\b")
+    fun isCar(name: String?): Boolean = name != null && CAR.containsMatchIn(name)
+    /** In the car the microphone is off while she plays and for CAR_TAIL_MS after (the stereo's Bluetooth delay). */
+    const val CAR_TAIL_MS = 600L
+    fun carMuted(car: Boolean, sinceSpeaking: Long): Boolean = car && sinceSpeaking < CAR_TAIL_MS
     /** How long a dropped Talk keeps trying: longer than an infinity deploy restart. */
     const val RECONNECT_MS = 90_000L
     /** The wait before reconnect attempt n (0.5, 1, 2, 4, then every 5 s), or null once the window has passed. */

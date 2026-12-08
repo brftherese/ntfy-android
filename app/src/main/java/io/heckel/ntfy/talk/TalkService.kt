@@ -52,7 +52,11 @@ class TalkService : Service() {
         session = java.util.UUID.randomUUID().toString().replace("-", "")
         chimed = false
         running = true; active = true; TalkPolicy.live = true; TalkOverlay.update(TalkUiState(TalkState.CONNECTING))
-        communicationDevice.start()
+        // In the car (own65): her voice through the car stereo, his through the phone's own microphone. The car's
+        // hands-free link carries only telephone-band audio, which the recognizer misheard ("Office of Readings" as
+        // "The greetings", 2026-12-08). A headset keeps its call link.
+        car = carName()
+        if (car == null) communicationDevice.start()
         pausedPlayer = AudioPauseController.pause(this)
         requestFocus()
         watchPlayback()
@@ -65,14 +69,24 @@ class TalkService : Service() {
      * The car (or a headset) connecting mid-Talk takes her voice and his microphone; its going drops back to
      * the phone. Until own60 the route was chosen once, at the start.
      */
+    /** The car's name while Talk uses the car stereo and the phone's microphone, else null. */
+    @Volatile private var car: String? = null
+    private fun carName(): String? = (getSystemService(AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        .firstOrNull { TalkPolicy.callDevice(it.type) && TalkPolicy.isCar(it.productName?.toString()) }?.productName?.toString()
+    private fun route() = when { car != null -> "car"; communicationDevice.routed -> "headset"; else -> "phone" }
     private var deviceWatch: AudioDeviceCallback? = null
     private fun watchDevices() {
         val manager = getSystemService(AUDIO_SERVICE) as AudioManager
         deviceWatch = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
-                if (running && !communicationDevice.routed && added.any { TalkPolicy.callDevice(it.type) }) communicationDevice.start()
+                if (!running) return
+                if (car == null && added.any { TalkPolicy.callDevice(it.type) && TalkPolicy.isCar(it.productName?.toString()) }) {
+                    // Into the car mid-Talk: the stereo takes her voice by itself; the microphone stays the phone's.
+                    car = carName(); if (communicationDevice.routed) communicationDevice.release(); preferPhoneMic()
+                } else if (car == null && !communicationDevice.routed && added.any { TalkPolicy.callDevice(it.type) }) communicationDevice.start()
             }
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+                if (running && car != null && removed.any { TalkPolicy.isCar(it.productName?.toString()) }) car = carName()
                 if (running && communicationDevice.routed && removed.any { TalkPolicy.callDevice(it.type) }) { communicationDevice.release(); communicationDevice.start() }
             }
         }.also { manager.registerAudioDeviceCallback(it, Handler(Looper.getMainLooper())) }
@@ -112,7 +126,7 @@ class TalkService : Service() {
                 if (ws !== socket) { ws.close(1000, "stale"); return }
                 if (droppedAt != 0L) { TalkOverlay.notice("Back"); updateNotification("Connected") }
                 droppedAt = 0L; attempt = 0
-                ws.send(org.json.JSONObject().put("audio_format", "duplex16").put("client", "ntfy-talk/${io.heckel.ntfy.BuildConfig.VERSION_NAME}").put("session", session).toString())
+                ws.send(org.json.JSONObject().put("audio_format", "duplex16").put("client", "ntfy-talk/${io.heckel.ntfy.BuildConfig.VERSION_NAME}").put("session", session).put("route", route()).toString())
                 startAudio(ws); updateNotification("Connected")
             }
             override fun onMessage(ws: WebSocket, text: String) {
@@ -158,6 +172,13 @@ class TalkService : Service() {
     }
 
     private var audioStarted = false
+    @Volatile private var framesWritten = 0
+    @Volatile private var speakingAt = 0L
+    /** The phone's own microphone for the car (the car's hands-free microphone is telephone-band). */
+    private fun preferPhoneMic() {
+        val builtIn = (getSystemService(AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        recorder?.let { r -> builtIn?.let { runCatching { r.setPreferredDevice(it) } } }
+    }
     /** stopTalk asks the speaker thread for the falling chime before it lets the track go. */
     @Volatile private var endChime = false
     private var chimed = false
@@ -171,7 +192,7 @@ class TalkService : Service() {
     /** He talked over her: drop what is queued, what the speaker still holds, and its echo reference. */
     private fun flushPlayback() {
         playback.clear()
-        speaker?.let { runCatching { it.pause(); it.flush(); it.play() } }
+        speaker?.let { runCatching { it.pause(); it.flush(); it.play(); framesWritten = it.playbackHeadPosition } }
         synchronized(reference) { reference.clear() }
     }
     private val machine = TalkMachine { flushPlayback() }
@@ -180,7 +201,8 @@ class TalkService : Service() {
         audioStarted = true
         val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2)
         recorder = rec
-        endChime = false
+        if (car != null) preferPhoneMic()
+        endChime = false; framesWritten = 0; speakingAt = 0L
         // On the car or a headset: the call channel (the car's call link and volume). On the phone itself: the assistant
         // channel, which follows his media volume; the call channel played through the quiet speakerphone path at the
         // call volume (the owner, 2026-12-08: "Volume is really low in general"). The server's echo filter takes the
@@ -192,7 +214,15 @@ class TalkService : Service() {
         recordThread = thread(name = "talk-mic") {
             val mic = ShortArray(512); val played = ShortArray(768)
             while (running) {
-                if (rec.read(mic, 0, mic.size) == mic.size) { synchronized(reference) { for (i in played.indices) played[i] = reference.removeFirstOrNull() ?: 0 }; socket?.send(ByteString.of(*TalkFrame.pack(mic, played))) }  // the live socket: after a reconnect, the new one
+                if (rec.read(mic, 0, mic.size) == mic.size) {
+                    // In the car the phone's microphone hears her from the stereo: it listens only once she has stopped
+                    // (and the car's ~0.3 s Bluetooth delay has passed). He talks after her, or single-clicks.
+                    val pending = framesWritten - (speaker?.playbackHeadPosition ?: framesWritten)
+                    if (pending > 0) speakingAt = SystemClock.elapsedRealtime()
+                    if (TalkPolicy.carMuted(car != null, SystemClock.elapsedRealtime() - speakingAt)) mic.fill(0)
+                    synchronized(reference) { for (i in played.indices) played[i] = reference.removeFirstOrNull() ?: 0 }
+                    socket?.send(ByteString.of(*TalkFrame.pack(mic, played)))  // the live socket: after a reconnect, the new one
+                }
             }
             runCatching { rec.release() }
             if (recorder === rec) recorder = null
@@ -200,7 +230,7 @@ class TalkService : Service() {
         playThread = thread(name = "talk-speaker") {
             while (running) playback.takeOrNull()?.let { bytes ->
                 val shorts = ShortArray(bytes.size / 2) { (bytes[it * 2].toInt() and 255 or (bytes[it * 2 + 1].toInt() shl 8)).toShort() }
-                track.write(bytes, 0, bytes.size)
+                track.write(bytes, 0, bytes.size); framesWritten += bytes.size / 2
                 synchronized(reference) { shorts.forEach { reference.addLast(it) }; while (reference.size > 24_000) reference.removeFirst() }
             }
             speaker = null
