@@ -257,9 +257,28 @@ class TalkService : Service() {
     override fun onDestroy() { stopTalk(); instance = null; super.onDestroy() }
     override fun onBind(intent: Intent?) = null
     private fun updateNotification(text: String) { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text)) }
-    private fun notification(text: String) = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(io.heckel.ntfy.R.drawable.ic_notification).setContentTitle("Talk with infinity").setContentText(text).setOngoing(true).addAction(NotificationCompat.Action(0, "Stop", PendingIntent.getService(this, 1, Intent(this, TalkService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE))).build()
-    private fun createChannel() { getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Talk", NotificationManager.IMPORTANCE_LOW)) }
-    companion object { const val START = "io.heckel.ntfy.talk.START"; const val STOP = "io.heckel.ntfy.talk.STOP"; const val TOGGLE = "io.heckel.ntfy.talk.TOGGLE"; private const val CHANNEL = "talk"; private const val NOTIFICATION_ID = 91053
+    /**
+     * Shown as an ongoing call (own64): the call chip in the status bar, always there, and on the lock screen a call
+     * notification with a red Hang up, where he ends any call. The pill hides while the phone is locked, and in the
+     * car he could find neither it nor the old low notification, so he force-stopped the app (the owner, 2026-12-08).
+     */
+    private fun notification(text: String): Notification {
+        val hangUp = PendingIntent.getService(this, 1, Intent(this, TalkService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 2, Intent(this, TalkHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        val her = androidx.core.app.Person.Builder().setName("infinity").setImportant(true).build()
+        return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(io.heckel.ntfy.R.drawable.ic_talk_mic).setContentText(text)
+            .setStyle(NotificationCompat.CallStyle.forOngoingCall(her, hangUp)).setCategory(NotificationCompat.CATEGORY_CALL)
+            .setOngoing(true).setContentIntent(open).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setSilent(true).build()
+    }
+    private fun createChannel() {
+        // A new channel: the old "talk" one was created low, and a channel's importance can't be raised afterwards.
+        val manager = getSystemService(NotificationManager::class.java)
+        runCatching { manager.deleteNotificationChannel("talk") }
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Talk", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        })
+    }
+    companion object { const val START = "io.heckel.ntfy.talk.START"; const val STOP = "io.heckel.ntfy.talk.STOP"; const val TOGGLE = "io.heckel.ntfy.talk.TOGGLE"; private const val CHANNEL = "talk-call"; private const val NOTIFICATION_ID = 91053
         @Volatile private var active = false
         @Volatile private var instance: TalkService? = null
         fun isRunning() = active
