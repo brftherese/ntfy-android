@@ -16,7 +16,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 
 class TalkService : Service() {
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
     @Volatile private var running = false
     private var reconnect = false
     private val playback = LinkedBlockingQueue<ByteArray>()
@@ -47,6 +47,7 @@ class TalkService : Service() {
     private fun startTalk() {
         val url = TalkPrefs.url(this) ?: return stopTalk()
         val secret = TalkPrefs.secret(this) ?: return stopTalk()
+        session = java.util.UUID.randomUUID().toString().replace("-", "")
         running = true; active = true; TalkPolicy.live = true; TalkOverlay.update(TalkUiState(TalkState.CONNECTING))
         communicationDevice.start()
         pausedPlayer = AudioPauseController.pause(this)
@@ -59,15 +60,14 @@ class TalkService : Service() {
         socket = OkHttpClient.Builder().build().newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 reconnect = false
-                ws.send("{\"audio_format\":\"duplex16\",\"client\":\"ntfy-talk/own53\"}")
+                ws.send(org.json.JSONObject().put("audio_format", "duplex16").put("client", "ntfy-talk/${io.heckel.ntfy.BuildConfig.VERSION_NAME}").put("session", session).toString())
                 startAudio(ws); updateNotification("Connected")
             }
             override fun onMessage(ws: WebSocket, text: String) {
                 val event = TalkEventParser.parse(text) ?: return
                 machine.event(event); TalkOverlay.update(machine.ui)
                 if (machine.ended) stopTalk()
-                if (event is TalkEvent.Text && event.type == "stop") playback.clear()
-            }
+                            }
             override fun onMessage(ws: WebSocket, bytes: ByteString) { playback.offer(bytes.toByteArray()) }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 if (running && !retry && !reconnect) { reconnect = true; Handler(Looper.getMainLooper()).postDelayed({ connect(url, secret, true) }, 300) }
@@ -79,19 +79,32 @@ class TalkService : Service() {
     }
 
     private var audioStarted = false
-    private val machine = TalkMachine { playback.clear() }
+    @Volatile private var speaker: AudioTrack? = null
+    /** One conversation for the whole Talk, kept across a reconnect so she remembers what he just said. */
+    private var session = ""
+    // What the speaker was given, in order, taken 768 samples (32 ms at 24 kHz) per microphone frame, so the
+    // server's echo filter gets each played sample once, about when it sounded. Until own57 the last 768
+    // written were sent again with every frame, long after she had stopped speaking.
+    private val reference = ArrayDeque<Short>(24_000)
+    /** He talked over her: drop what is queued, what the speaker still holds, and its echo reference. */
+    private fun flushPlayback() {
+        playback.clear()
+        speaker?.let { runCatching { it.pause(); it.flush(); it.play() } }
+        synchronized(reference) { reference.clear() }
+    }
+    private val machine = TalkMachine { flushPlayback() }
     private fun startAudio(ws: WebSocket) {
         if (audioStarted) return
         audioStarted = true
         val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2)
         recorder = rec
         val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(24_000).build()
-        val reference = ArrayDeque<Short>(768)
+        speaker = track
         rec.startRecording(); track.play()
         recordThread = thread(name = "talk-mic") {
             val mic = ShortArray(512); val played = ShortArray(768)
             while (running) {
-                if (rec.read(mic, 0, mic.size) == mic.size) synchronized(reference) { for (i in played.indices) played[i] = reference.elementAtOrNull(reference.size - played.size + i) ?: 0; ws.send(ByteString.of(*TalkFrame.pack(mic, played))) }
+                if (rec.read(mic, 0, mic.size) == mic.size) { synchronized(reference) { for (i in played.indices) played[i] = reference.removeFirstOrNull() ?: 0 }; socket?.send(ByteString.of(*TalkFrame.pack(mic, played))) }  // the live socket: after a reconnect, the new one
             }
             runCatching { rec.release() }
             if (recorder === rec) recorder = null
@@ -100,8 +113,9 @@ class TalkService : Service() {
             while (running) playback.takeOrNull()?.let { bytes ->
                 val shorts = ShortArray(bytes.size / 2) { (bytes[it * 2].toInt() and 255 or (bytes[it * 2 + 1].toInt() shl 8)).toShort() }
                 track.write(bytes, 0, bytes.size)
-                synchronized(reference) { shorts.forEach { reference.addLast(it); while (reference.size > 768) reference.removeFirst() } }
+                synchronized(reference) { shorts.forEach { reference.addLast(it) }; while (reference.size > 24_000) reference.removeFirst() }
             }
+            speaker = null
             track.stop(); track.release()
         }
     }
@@ -109,7 +123,10 @@ class TalkService : Service() {
     private fun requestFocus() {
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attrs).setOnAudioFocusChangeListener { if (it == AudioManager.AUDIOFOCUS_LOSS) stopTalk() }.build()
+        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attrs).setOnAudioFocusChangeListener {
+            // A phone call ringing or answered ends the Talk (it would go on listening and speaking over the call).
+            if (it == AudioManager.AUDIOFOCUS_LOSS || (it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && io.heckel.ntfy.msg.SpeechPlayer.ringingOrInCall(this))) stopTalk()
+        }.build()
         audio?.requestAudioFocus(focus!!)
     }
     @Synchronized private fun stopTalk(after: (() -> Unit)? = null) {
