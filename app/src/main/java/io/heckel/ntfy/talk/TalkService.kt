@@ -120,7 +120,15 @@ class TalkService : Service() {
                 val event = TalkEventParser.parse(text) ?: return
                 machine.event(event); TalkOverlay.update(machine.ui)
                 // Ready to listen: the rising chime, once a Talk (a reconnect stays quiet), ahead of anything she says.
-                if (event is TalkEvent.Text && event.type == "config" && !chimed) { chimed = true; playback.offer(TalkChime.ready()) }
+                // It goes on Talk's own voice channel, which silent mode doesn't mute, after a lead-in: the first moments
+                // of a just-opened call channel are lost, and a car's Bluetooth call link needs about a second to open.
+                // Until own61 it was the first sound written and he never heard it (2026-12-08).
+                if (event is TalkEvent.Text && event.type == "config" && !chimed) {
+                    chimed = true
+                    val lead = if (communicationDevice.routed) 1_000 else 300
+                    Handler(Looper.getMainLooper()).postDelayed({ if (running && ws === socket) playback.offer(TalkChime.ready()) }, lead.toLong())
+                    playback.offer(ByteArray(lead / 2 * 24 * 2))  // silence while it waits: opens the channel
+                }
                 if (machine.ended) stopTalk()
                             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) { if (ws === socket) playback.offer(bytes.toByteArray()) }
@@ -150,6 +158,8 @@ class TalkService : Service() {
     }
 
     private var audioStarted = false
+    /** stopTalk asks the speaker thread for the falling chime before it lets the track go. */
+    @Volatile private var endChime = false
     private var chimed = false
     @Volatile private var speaker: AudioTrack? = null
     /** One conversation for the whole Talk, kept across a reconnect so she remembers what he just said. */
@@ -170,6 +180,7 @@ class TalkService : Service() {
         audioStarted = true
         val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2)
         recorder = rec
+        endChime = false
         val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(24_000).build()
         speaker = track
         rec.startRecording(); track.play()
@@ -188,19 +199,15 @@ class TalkService : Service() {
                 synchronized(reference) { shorts.forEach { reference.addLast(it) }; while (reference.size > 24_000) reference.removeFirst() }
             }
             speaker = null
+            // The falling chime, on this same voice channel (silent mode muted the system sound it used until own61):
+            // what was still queued is dropped, the chime sounds, then the track goes.
+            if (endChime) runCatching {
+                track.pause(); track.flush(); track.play()
+                val pcm = TalkChime.ended()
+                track.write(pcm, 0, pcm.size)
+                SystemClock.sleep(pcm.size / 2 * 1000L / TalkChime.RATE + 150)
+            }
             track.stop(); track.release()
-        }
-    }
-
-    private fun playEndChime() {
-        val pcm = TalkChime.ended()
-        runCatching {
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(TalkChime.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size).build()
-            track.write(pcm, 0, pcm.size); track.play()
-            Handler(Looper.getMainLooper()).postDelayed({ runCatching { track.release() } }, 600)
         }
     }
 
@@ -221,11 +228,17 @@ class TalkService : Service() {
         audioStarted = false
         socket?.close(1000, "stop"); socket = null
         runCatching { recorder?.stop() }
-        recordThread?.interrupt(); playThread?.interrupt(); playback.clear()
+        // The falling chime (the speaker thread plays it), unless music is taking over (it would sound over it)
+        // or a phone call is ringing.
+        val chime = chimed && after == null && speaker != null && !io.heckel.ntfy.msg.SpeechPlayer.ringingOrInCall(this)
+        endChime = chime
+        playback.clear()
+        recordThread?.interrupt(); playThread?.interrupt()
         unwatchPlayback()
         unwatchDevices()
         focus?.let { audio?.abandonAudioFocusRequest(it) }
-        communicationDevice.release()
+        // The car keeps the call channel until the chime has sounded.
+        if (chime) Handler(Looper.getMainLooper()).postDelayed({ if (!running) communicationDevice.release() }, 700) else communicationDevice.release()
         // Ended for a player push: what Talk paused stays paused, since the new playback takes over.
         if (pausedPlayer) { pausedPlayer = false; if (after == null) AudioPauseController.resume(this) }
         val main = Handler(Looper.getMainLooper())
@@ -234,8 +247,6 @@ class TalkService : Service() {
             TalkOverlay.show(this)
             after?.invoke()
         }
-        // The falling chime, unless music is taking over (it would sound over it) or a phone call is ringing.
-        if (chimed && after == null && !io.heckel.ntfy.msg.SpeechPlayer.ringingOrInCall(this)) playEndChime()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
     override fun onDestroy() { stopTalk(); instance = null; super.onDestroy() }
