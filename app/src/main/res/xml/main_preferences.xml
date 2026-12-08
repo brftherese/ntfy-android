@@ -1,6 +1,7 @@
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto"
                   app:title="@string/settings_title">
     <PreferenceCategory app:title="@string/settings_notifications_header">
+        <SwitchPreferenceCompat app:key="@string/settings_talk_pill_key" app:title="@string/settings_talk_pill_title" app:summary="@string/settings_talk_pill_summary" app:defaultValue="true" />
         <ListPreference
                 app:key="@string/settings_notifications_muted_until_key"
                 app:title="@string/settings_notifications_muted_until_title"

@@ -25,6 +25,7 @@ import io.heckel.ntfy.db.Action
 import io.heckel.ntfy.db.Notification
 import io.heckel.ntfy.util.Log
 import io.heckel.ntfy.util.splitTags
+import io.heckel.ntfy.audio.CommunicationDeviceSession
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,34 +71,16 @@ class ListenActivity : Activity() {
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) listen() else finishQuietly("no microphone permission")
     }
 
-    private var routed = false
-    private var modeBefore = AudioManager.MODE_NORMAL
+    private val communicationDevice = CommunicationDeviceSession(this)
 
     /**
      * The car's or headset's microphone when one is connected, else the phone's (the owner, 2026-11-21: "Phone or
      * Bluetooth depending on what's connected"). Android takes a Bluetooth microphone only as the call device, so
      * it is asked for as that while listening and given back after.
      */
-    private fun useBluetoothMic(): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return "phone"
-        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val bt = audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == 26 /* BLE headset */ }
-            ?: return "phone"
-        return runCatching {
-            modeBefore = audio.mode
-            audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            routed = audio.setCommunicationDevice(bt)
-            if (!routed) { audio.mode = modeBefore; "phone" } else bt.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth"
-        }.getOrElse { Log.w(TAG, "Bluetooth microphone not available", it); "phone" }
-    }
+    private fun useBluetoothMic(): String = communicationDevice.start()
 
-    private fun releaseMic() {
-        if (!routed || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        routed = false
-        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        // Only our own change is undone: a phone call that began meanwhile keeps its audio.
-        runCatching { audio.clearCommunicationDevice(); if (audio.mode == AudioManager.MODE_IN_COMMUNICATION && !SpeechPlayer.ringingOrInCall(this)) audio.mode = modeBefore }
-    }
+    private fun releaseMic() = communicationDevice.release()
 
     private fun listen() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { finishQuietly("no speech recognition on this phone"); return }

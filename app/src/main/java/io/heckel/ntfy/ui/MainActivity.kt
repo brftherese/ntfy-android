@@ -74,6 +74,7 @@ import io.heckel.ntfy.util.shortUrl
 import io.heckel.ntfy.util.topicShortUrl
 import io.heckel.ntfy.work.DeleteWorker
 import io.heckel.ntfy.work.PollWorker
+import io.heckel.ntfy.talk.TalkHistoryActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -637,6 +638,7 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
                 startActivity(Intent(this, io.heckel.ntfy.player.NowPlayingActivity::class.java))
                 true
             }
+            R.id.main_menu_talk -> { startActivity(Intent(this, TalkHistoryActivity::class.java)); true }
             R.id.main_menu_report_bug -> {
                 startActivity(
                     Intent(Intent.ACTION_VIEW, getString(R.string.main_menu_report_bug_url).toUri())

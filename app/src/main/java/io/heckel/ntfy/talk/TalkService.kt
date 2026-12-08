@@ -1,0 +1,156 @@
+package io.heckel.ntfy.talk
+
+import android.app.*
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.*
+import android.os.*
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import io.heckel.ntfy.audio.AudioPauseController
+import io.heckel.ntfy.audio.CommunicationDeviceSession
+import okhttp3.*
+import okio.ByteString
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.concurrent.thread
+
+class TalkService : Service() {
+    private var socket: WebSocket? = null
+    @Volatile private var running = false
+    private var reconnect = false
+    private val playback = LinkedBlockingQueue<ByteArray>()
+    private var recordThread: Thread? = null
+    private var playThread: Thread? = null
+    private var audio: AudioManager? = null
+    private var focus: AudioFocusRequest? = null
+    private var pausedPlayer = false
+    private var recorder: AudioRecord? = null
+    private lateinit var communicationDevice: CommunicationDeviceSession
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        communicationDevice = CommunicationDeviceSession(this)
+        createChannel()
+        startForeground(NOTIFICATION_ID, notification("Connecting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        if (intent?.action == STOP) stopTalk()
+        else if (intent?.action == START && !running) startTalk()
+        else if (intent?.action == TOGGLE && running) stopTalk()
+        else if (!running) startTalk()
+        return START_NOT_STICKY
+    }
+
+    private fun startTalk() {
+        val url = TalkPrefs.url(this) ?: return stopTalk()
+        val secret = TalkPrefs.secret(this) ?: return stopTalk()
+        running = true; active = true; TalkPolicy.live = true; TalkOverlay.update(TalkUiState(TalkState.CONNECTING))
+        communicationDevice.start()
+        pausedPlayer = AudioPauseController.pause(this)
+        requestFocus()
+        connect(url, secret, false)
+    }
+
+    private fun connect(url: String, secret: String, retry: Boolean) {
+        val request = Request.Builder().url(url).addHeader("Authorization", "Bearer $secret").build()
+        socket = OkHttpClient.Builder().build().newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                reconnect = false
+                ws.send("{\"audio_format\":\"duplex16\",\"client\":\"ntfy-talk/own53\"}")
+                startAudio(ws); updateNotification("Connected")
+            }
+            override fun onMessage(ws: WebSocket, text: String) {
+                val event = TalkEventParser.parse(text) ?: return
+                machine.event(event); TalkOverlay.update(machine.ui)
+                if (machine.ended) stopTalk()
+                if (event is TalkEvent.Text && event.type == "stop") playback.clear()
+            }
+            override fun onMessage(ws: WebSocket, bytes: ByteString) { playback.offer(bytes.toByteArray()) }
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (running && !retry && !reconnect) { reconnect = true; Handler(Looper.getMainLooper()).postDelayed({ connect(url, secret, true) }, 300) }
+                else if (running) { TalkOverlay.notice("Connection lost"); stopTalk() }
+            }
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) { if (running) stopTalk() }
+        })
+        Handler(Looper.getMainLooper()).postDelayed({ if (running && socket != null && !audioStarted) { TalkOverlay.notice("Could not connect"); stopTalk() } }, 10_000)
+    }
+
+    private var audioStarted = false
+    private val machine = TalkMachine { playback.clear() }
+    private fun startAudio(ws: WebSocket) {
+        if (audioStarted) return
+        audioStarted = true
+        val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2)
+        recorder = rec
+        val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(24_000).build()
+        val reference = ArrayDeque<Short>(768)
+        rec.startRecording(); track.play()
+        recordThread = thread(name = "talk-mic") {
+            val mic = ShortArray(512); val played = ShortArray(768)
+            while (running) {
+                if (rec.read(mic, 0, mic.size) == mic.size) synchronized(reference) { for (i in played.indices) played[i] = reference.elementAtOrNull(reference.size - played.size + i) ?: 0; ws.send(ByteString.of(*TalkFrame.pack(mic, played))) }
+            }
+            runCatching { rec.release() }
+            if (recorder === rec) recorder = null
+        }
+        playThread = thread(name = "talk-speaker") {
+            while (running) playback.takeOrNull()?.let { bytes ->
+                val shorts = ShortArray(bytes.size / 2) { (bytes[it * 2].toInt() and 255 or (bytes[it * 2 + 1].toInt() shl 8)).toShort() }
+                track.write(bytes, 0, bytes.size)
+                synchronized(reference) { shorts.forEach { reference.addLast(it); while (reference.size > 768) reference.removeFirst() } }
+            }
+            track.stop(); track.release()
+        }
+    }
+
+    private fun requestFocus() {
+        audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attrs).setOnAudioFocusChangeListener { if (it == AudioManager.AUDIOFOCUS_LOSS) stopTalk() }.build()
+        audio?.requestAudioFocus(focus!!)
+    }
+    @Synchronized private fun stopTalk(after: (() -> Unit)? = null) {
+        active = false
+        if (!running && socket == null) { after?.invoke(); stopSelf(); return }
+        running = false
+        TalkPolicy.live = false
+        audioStarted = false
+        socket?.close(1000, "stop"); socket = null
+        runCatching { recorder?.stop() }
+        recordThread?.interrupt(); playThread?.interrupt(); playback.clear()
+        focus?.let { audio?.abandonAudioFocusRequest(it) }
+        communicationDevice.release()
+        // Ended for a player push: what Talk paused stays paused, since the new playback takes over.
+        if (pausedPlayer) { pausedPlayer = false; if (after == null) AudioPauseController.resume(this) }
+        val main = Handler(Looper.getMainLooper())
+        main.post {
+            TalkOverlay.update(TalkUiState())
+            TalkOverlay.show(this)
+            after?.invoke()
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+    }
+    override fun onDestroy() { stopTalk(); instance = null; super.onDestroy() }
+    override fun onBind(intent: Intent?) = null
+    private fun updateNotification(text: String) { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text)) }
+    private fun notification(text: String) = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(io.heckel.ntfy.R.drawable.ic_notification).setContentTitle("Talk with infinity").setContentText(text).setOngoing(true).addAction(NotificationCompat.Action(0, "Stop", PendingIntent.getService(this, 1, Intent(this, TalkService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE))).build()
+    private fun createChannel() { getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Talk", NotificationManager.IMPORTANCE_LOW)) }
+    companion object { const val START = "io.heckel.ntfy.talk.START"; const val STOP = "io.heckel.ntfy.talk.STOP"; const val TOGGLE = "io.heckel.ntfy.talk.TOGGLE"; private const val CHANNEL = "talk"; private const val NOTIFICATION_ID = 91053
+        @Volatile private var active = false
+        @Volatile private var instance: TalkService? = null
+        fun isRunning() = active
+        fun startExplicit(context: android.content.Context) { try { ContextCompat.startForegroundService(context, Intent(context, TalkService::class.java).setAction(START)) } catch (e: Exception) { Toast.makeText(context, "Talk could not start", Toast.LENGTH_SHORT).show() } }
+        fun stop(context: android.content.Context) { context.stopService(Intent(context, TalkService::class.java)) }
+        fun start(context: android.content.Context) { try { ContextCompat.startForegroundService(context, Intent(context, TalkService::class.java).setAction(TOGGLE)) } catch (e: Exception) { Toast.makeText(context, "Talk could not start", Toast.LENGTH_SHORT).show() } }
+        fun stopForPlayer(context: android.content.Context, after: () -> Unit) {
+            val service = instance
+            if (service == null) { TalkPolicy.live = false; active = false; after(); return }
+            service.stopTalk(after)
+        }
+    }
+}
+
+private fun <T> LinkedBlockingQueue<T>.takeOrNull(): T? = try { take() } catch (_: InterruptedException) { null }

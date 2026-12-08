@@ -3,6 +3,10 @@ package io.heckel.ntfy.app
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import com.google.android.material.color.DynamicColors
 import io.heckel.ntfy.db.Repository
 import io.heckel.ntfy.service.SubscriberServiceManager
@@ -30,6 +34,8 @@ class Application : Application() {
         }
         registerNetworkCallback()
         io.heckel.ntfy.msg.SpeechStopOverlay.install(this)
+        io.heckel.ntfy.talk.TalkOverlay.show(this)
+        registerTalkOverlayReceiver()
         // Pebble build (-pebble-own7): nothing stale outlives a day, whatever happens to a delete (the owner,
         // 2026-11-21). Set once over his old setting; he can still change it in Settings afterwards.
         ioScope.launch {
@@ -76,6 +82,22 @@ class Application : Application() {
                 SubscriberServiceManager.refresh(this@Application)
             }
         })
+    }
+
+    private fun registerTalkOverlayReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> io.heckel.ntfy.talk.TalkOverlay.dismiss()
+                    Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> io.heckel.ntfy.talk.TalkOverlay.show(context)
+                }
+            }
+        }
+        ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     companion object {

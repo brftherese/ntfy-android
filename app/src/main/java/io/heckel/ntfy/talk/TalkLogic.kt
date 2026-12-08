@@ -1,0 +1,86 @@
+package io.heckel.ntfy.talk
+
+import android.content.Context
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Protocol-only code kept free of Android networking/audio details. */
+object TalkFrame {
+    const val MIC_SAMPLES = 512
+    const val BYTES = MIC_SAMPLES * 2 * 2
+
+    /** 512 mic samples followed by the 512 16-kHz samples represented by 24-kHz playback. */
+    fun pack(mic: ShortArray, played24k: ShortArray): ByteArray {
+        val out = ByteBuffer.allocate(BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(MIC_SAMPLES) { out.putShort(mic.getOrElse(it) { 0 }) }
+        repeat(MIC_SAMPLES) {
+            val position = it * 1.5
+            val left = position.toInt()
+            val fraction = position - left
+            val a = played24k.getOrElse(left) { 0 }.toDouble()
+            val b = played24k.getOrElse(left + 1) { 0 }.toDouble()
+            out.putShort((a + (b - a) * fraction).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+        }
+        return out.array()
+    }
+}
+
+enum class TalkState { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, STOPPED }
+
+data class TalkUiState(val state: TalkState = TalkState.IDLE, val caller: String = "", val agent: String = "", val note: String = "") {
+    fun text(): String = when (state) {
+        TalkState.IDLE, TalkState.STOPPED -> "Talk"
+        TalkState.CONNECTING -> "Connecting…"
+        TalkState.LISTENING -> "Listening\n${caller.ifBlank { "…" }}"
+        TalkState.THINKING -> "Thinking\n${agent.ifBlank { "…" }}"
+        TalkState.SPEAKING -> "Speaking\n${agent.ifBlank { "…" }}"
+    }
+}
+
+sealed class TalkEvent {
+    data class Text(val type: String, val text: String = "") : TalkEvent()
+    data object Binary : TalkEvent()
+}
+
+object TalkEventParser {
+    fun parse(json: String): TalkEvent? = runCatching {
+        val o = com.google.gson.JsonParser.parseString(json).asJsonObject
+        val type = o.get("type")?.asString ?: return null
+        TalkEvent.Text(type, o.get("text")?.asString.orEmpty())
+    }.getOrNull()
+}
+
+class TalkMachine(private val onFlush: () -> Unit = {}) {
+    var ui = TalkUiState(); private set
+    var ended = false; private set
+    fun event(event: TalkEvent) {
+        if (event !is TalkEvent.Text) return
+        when (event.type) {
+            "config" -> ui = ui.copy(state = TalkState.LISTENING)
+            "listening" -> ui = ui.copy(state = TalkState.LISTENING)
+            "idle" -> ui = ui.copy(state = TalkState.THINKING)
+            "partial", "caller" -> ui = ui.copy(caller = event.text, state = TalkState.LISTENING)
+            "agent_live", "agent", "working" -> ui = ui.copy(agent = event.text, state = TalkState.SPEAKING)
+            "agent_done" -> ui = ui.copy(state = TalkState.LISTENING)
+            "stop" -> onFlush()
+            "note" -> ui = ui.copy(note = event.text)
+            "hangup" -> { ended = true; ui = ui.copy(state = TalkState.STOPPED) }
+        }
+    }
+}
+
+object TalkPolicy {
+    @Volatile var live = false
+    fun maySpeakOrListen(): Boolean = !live
+    fun mayAlert(priority: Int): Boolean = !live || priority >= 5
+    fun shouldEndForPlayer(): Boolean = live
+}
+
+object TalkPrefs {
+    private const val FILE = "talk"
+    fun paired(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("url", null) != null
+    fun url(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("url", null)
+    fun secret(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("secret", null)
+    fun shown(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("shown", true)
+    fun setShown(context: Context, value: Boolean) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("shown", value).apply()
+}

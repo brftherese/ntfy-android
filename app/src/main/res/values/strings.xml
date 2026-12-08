@@ -76,6 +76,8 @@
     <string name="main_menu_report_bug_title">Report a bug</string>
     <string name="main_menu_docs_title">Read the docs</string>
     <string name="main_menu_rate_title">Rate the app ⭐</string>
+    <string name="settings_talk_pill_title">Show Talk pill</string>
+    <string name="settings_talk_pill_summary">Show the floating Talk control when paired</string>
 
     <!-- Main activity: Action mode -->
     <string name="main_action_mode_menu_unsubscribe">Unsubscribe</string>

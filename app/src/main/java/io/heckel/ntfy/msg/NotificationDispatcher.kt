@@ -10,6 +10,8 @@ import io.heckel.ntfy.util.decodeBytesMessage
 import io.heckel.ntfy.util.safeLet
 import io.heckel.ntfy.player.PlayerService
 import io.heckel.ntfy.player.PlayerLogic
+import io.heckel.ntfy.talk.TalkPolicy
+import io.heckel.ntfy.talk.TalkService
 
 /**
  * The notification dispatcher figures out what to do with a notification.
@@ -47,9 +49,12 @@ class NotificationDispatcher(val context: Context, val repository: Repository) {
             notifier.display(subscription, notification)
         }
         if (notification.event == ApiService.EVENT_MESSAGE && !muted && subscription.upAppId == null) {
-            speech.maybeSpeak(notification)
+            if (TalkPolicy.maySpeakOrListen()) speech.maybeSpeak(notification)
         }
-        player?.let { PlayerService.startFromPush(context, it) }
+        player?.let {
+            if (TalkPolicy.shouldEndForPlayer()) TalkService.stopForPlayer(context) { PlayerService.startFromPush(context, it) }
+            else PlayerService.startFromPush(context, it)
+        }
         if (broadcast) {
             broadcaster.sendMessage(subscription, notification, muted)
         }

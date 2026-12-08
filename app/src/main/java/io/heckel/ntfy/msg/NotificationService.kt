@@ -20,6 +20,7 @@ import io.heckel.ntfy.ui.Colors
 import io.heckel.ntfy.ui.DetailActivity
 import io.heckel.ntfy.ui.MainActivity
 import io.heckel.ntfy.util.*
+import io.heckel.ntfy.talk.TalkPolicy
 import java.util.*
 import androidx.core.net.toUri
 import kotlinx.coroutines.launch
@@ -121,6 +122,7 @@ class NotificationService(val context: Context) {
             // the same chat), which must buzz again and reach his watch (Pebble build -pebble-own19).
             .setOnlyAlertOnce(!splitTags(notification.tags).contains("alert-again"))
             .setAutoCancel(true) // Cancel when notification is clicked
+            .setSilent(TalkPolicy.live && notification.priority < PRIORITY_MAX)
         setStyleAndText(builder, subscription, notification) // Preview picture or big text style
         setClickAction(builder, subscription, notification)
         maybeSetDeleteIntent(builder, insistent)

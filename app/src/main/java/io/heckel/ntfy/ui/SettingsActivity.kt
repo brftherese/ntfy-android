@@ -36,6 +36,8 @@ import io.heckel.ntfy.db.User
 import io.heckel.ntfy.service.SubscriberServiceManager
 import io.heckel.ntfy.up.Distributor
 import io.heckel.ntfy.util.*
+import io.heckel.ntfy.talk.TalkPrefs
+import io.heckel.ntfy.talk.TalkOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -163,6 +165,15 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.main_preferences, rootKey)
+            findPreference<SwitchPreferenceCompat>(getString(R.string.settings_talk_pill_key))?.apply {
+                isChecked = TalkPrefs.shown(requireContext())
+                setOnPreferenceChangeListener { _, value ->
+                    val shown = value as Boolean
+                    TalkPrefs.setShown(requireContext(), shown)
+                    if (shown) TalkOverlay.show(requireContext()) else TalkOverlay.hide(requireContext())
+                    true
+                }
+            }
 
             // Dependencies (Fragments need a default constructor)
             repository = Repository.getInstance(requireActivity())

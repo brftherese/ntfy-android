@@ -1,0 +1,37 @@
+package io.heckel.ntfy.talk
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class TalkLogicTest {
+    @Test fun frameHasMicThenDownsampledReference() {
+        val b = TalkFrame.pack(ShortArray(512) { it.toShort() }, ShortArray(768) { (it * 2).toShort() })
+        assertEquals(2048, b.size)
+        assertEquals(0, b[0].toInt()); assertEquals(1, b[2].toInt())
+        assertEquals(0, b[1024].toInt()); assertEquals(3, b[1026].toInt())
+    }
+    @Test fun eventsFlushHangupAndIgnoreUnknown() {
+        var flushed = 0; val m = TalkMachine { flushed++ }
+        m.event(TalkEventParser.parse("{\"type\":\"stop\"}")!!)
+        m.event(TalkEventParser.parse("{\"type\":\"wat\"}")!!)
+        assertEquals(1, flushed)
+        m.event(TalkEventParser.parse("{\"type\":\"hangup\"}")!!)
+        assertTrue(m.ended)
+    }
+    @Test fun pillStateText() {
+        assertEquals("Listening\nhello", TalkUiState(TalkState.LISTENING, caller = "hello").text())
+        assertEquals("Talk", TalkUiState().text())
+    }
+    @Test fun cardsAreQuietDuringTalkExceptMaxSound() {
+        TalkPolicy.live = true
+        assertFalse(TalkPolicy.maySpeakOrListen()); assertFalse(TalkPolicy.mayAlert(4)); assertTrue(TalkPolicy.mayAlert(5))
+        TalkPolicy.live = false
+    }
+    @Test fun playerPushEndsLiveTalk() {
+        TalkPolicy.live = false
+        assertFalse(TalkPolicy.shouldEndForPlayer())
+        TalkPolicy.live = true
+        assertTrue(TalkPolicy.shouldEndForPlayer())
+        TalkPolicy.live = false
+    }
+}
