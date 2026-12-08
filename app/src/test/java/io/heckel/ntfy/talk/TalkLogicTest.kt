@@ -34,4 +34,9 @@ class TalkLogicTest {
         assertTrue(TalkPolicy.shouldEndForPlayer())
         TalkPolicy.live = false
     }
+    @Test fun musicAndBooksEndTalkButDirectionsAndNotificationsDoNot() {
+        org.junit.Assert.assertTrue(TalkPolicy.endsTalk(1))   // USAGE_MEDIA: ElevenReader, Qobuz, YouTube
+        org.junit.Assert.assertTrue(TalkPolicy.endsTalk(14))  // USAGE_GAME
+        listOf(0, 2, 5, 6, 12, 16).forEach { org.junit.Assert.assertFalse("usage $it", TalkPolicy.endsTalk(it)) }
+    }
 }

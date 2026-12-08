@@ -74,6 +74,9 @@ object TalkPolicy {
     fun maySpeakOrListen(): Boolean = !live
     fun mayAlert(priority: Int): Boolean = !live || priority >= 5
     fun shouldEndForPlayer(): Boolean = live
+    /** Audio that ends a Talk when it starts: music, books, video and games; never Maps' spoken directions,
+     *  notification sounds, ringtones or a call (android.media.AudioAttributes usage numbers). */
+    fun endsTalk(usage: Int): Boolean = usage == 1 /* MEDIA */ || usage == 14 /* GAME */
 }
 
 object TalkPrefs {

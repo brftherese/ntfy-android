@@ -52,7 +52,31 @@ class TalkService : Service() {
         communicationDevice.start()
         pausedPlayer = AudioPauseController.pause(this)
         requestFocus()
+        watchPlayback()
         connect(url, secret, false)
+    }
+
+    /**
+     * Music, a book or the Office starting in any app ends the Talk, which gives up the car's Bluetooth call
+     * channel so it plays at full quality (the owner, 2026-12-08: "when she starts playing music she needs to hang
+     * up on Bluetooth"). infinity's own player already ends it on its push; this covers ElevenReader and the rest.
+     * Whatever Talk paused stays paused: the new audio takes over.
+     */
+    private var playbackWatch: AudioManager.AudioPlaybackCallback? = null
+    private var watchFrom = 0L
+    private fun watchPlayback() {
+        val manager = getSystemService(AUDIO_SERVICE) as AudioManager
+        watchFrom = SystemClock.elapsedRealtime() + 1_500  // what Talk itself just paused may still be stopping
+        playbackWatch = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+                if (!running || SystemClock.elapsedRealtime() < watchFrom) return
+                if (configs.any { TalkPolicy.endsTalk(it.audioAttributes.usage) }) stopTalk {}
+            }
+        }.also { manager.registerAudioPlaybackCallback(it, Handler(Looper.getMainLooper())) }
+    }
+    private fun unwatchPlayback() {
+        playbackWatch?.let { runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioPlaybackCallback(it) } }
+        playbackWatch = null
     }
 
     private fun connect(url: String, secret: String, retry: Boolean) {
@@ -138,6 +162,7 @@ class TalkService : Service() {
         socket?.close(1000, "stop"); socket = null
         runCatching { recorder?.stop() }
         recordThread?.interrupt(); playThread?.interrupt(); playback.clear()
+        unwatchPlayback()
         focus?.let { audio?.abandonAudioFocusRequest(it) }
         communicationDevice.release()
         // Ended for a player push: what Talk paused stays paused, since the new playback takes over.
