@@ -49,12 +49,12 @@ class TalkLogicTest {
         org.junit.Assert.assertTrue(TalkPolicy.callDevice(26))  // TYPE_BLE_HEADSET
         listOf(1, 2, 8, 3, 22).forEach { org.junit.Assert.assertFalse("type $it", TalkPolicy.callDevice(it)) }  // earpiece, speaker, A2DP, wired, USB
     }
-    @Test fun chimesAreShortAndQuiet() {
+    @Test fun chimesAreShortAndClear() {
         for (pcm in listOf(TalkChime.ready(), TalkChime.ended())) {
             val seconds = pcm.size / 2.0 / TalkChime.RATE
             org.junit.Assert.assertTrue("brief: $seconds s", seconds in 0.15..0.3)
             val peak = (0 until pcm.size / 2).maxOf { kotlin.math.abs(((pcm[it * 2].toInt() and 255) or (pcm[it * 2 + 1].toInt() shl 8)).toShort().toInt()) }
-            org.junit.Assert.assertTrue("not loud: $peak", peak in 3000..8000)
+            org.junit.Assert.assertTrue("clear, not clipped: $peak", peak in 15000..24000)
         }
     }
 }

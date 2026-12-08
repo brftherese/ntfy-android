@@ -125,9 +125,9 @@ class TalkService : Service() {
                 // Until own61 it was the first sound written and he never heard it (2026-12-08).
                 if (event is TalkEvent.Text && event.type == "config" && !chimed) {
                     chimed = true
-                    val lead = if (communicationDevice.routed) 1_000 else 300
-                    Handler(Looper.getMainLooper()).postDelayed({ if (running && ws === socket) playback.offer(TalkChime.ready()) }, lead.toLong())
-                    playback.offer(ByteArray(lead / 2 * 24 * 2))  // silence while it waits: opens the channel
+                    val lead = if (communicationDevice.routed) 1_500 else 800  // own61's 300 ms was still lost on the speaker
+                    playback.offer(ByteArray(lead * 24 * 2))  // silence that keeps the channel playing while it opens
+                    playback.offer(TalkChime.ready()); android.util.Log.i("Talk", "ready chime queued after $lead ms")
                 }
                 if (machine.ended) stopTalk()
                             }
@@ -204,7 +204,7 @@ class TalkService : Service() {
             if (endChime) runCatching {
                 track.pause(); track.flush(); track.play()
                 val pcm = TalkChime.ended()
-                track.write(pcm, 0, pcm.size)
+                track.write(pcm, 0, pcm.size); android.util.Log.i("Talk", "end chime written")
                 SystemClock.sleep(pcm.size / 2 * 1000L / TalkChime.RATE + 150)
             }
             track.stop(); track.release()

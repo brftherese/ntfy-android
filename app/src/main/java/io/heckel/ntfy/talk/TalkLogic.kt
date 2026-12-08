@@ -102,9 +102,9 @@ object TalkPrefs {
  */
 object TalkChime {
     const val RATE = 24_000
-    fun ready(): ByteArray = notes(listOf(660.0 to 0.09, 990.0 to 0.13))
-    fun ended(): ByteArray = notes(listOf(990.0 to 0.09, 660.0 to 0.13))
-    private fun notes(parts: List<Pair<Double, Double>>, level: Double = 0.22): ByteArray {
+    fun ready(): ByteArray = notes(listOf(660.0 to 0.11, 990.0 to 0.17))
+    fun ended(): ByteArray = notes(listOf(990.0 to 0.11, 660.0 to 0.17))
+    private fun notes(parts: List<Pair<Double, Double>>, level: Double = 0.6): ByteArray {
         val samples = parts.flatMap { (hz, seconds) ->
             val n = (seconds * RATE).toInt(); val fade = (0.012 * RATE).toInt()
             (0 until n).map { i ->
