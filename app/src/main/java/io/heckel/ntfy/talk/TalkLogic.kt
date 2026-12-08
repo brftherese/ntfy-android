@@ -87,3 +87,24 @@ object TalkPrefs {
     fun shown(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("shown", true)
     fun setShown(context: Context, value: Boolean) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("shown", value).apply()
 }
+
+/**
+ * Talk's chimes, so he knows without looking (the owner, 2026-12-08: "some brief audio signal to let me know when
+ * conversation mode is activated in case I'm not looking at my screen when I triple click"): two rising notes when
+ * it is ready to listen, two falling when it ends. PCM16LE mono 24 kHz, the rate her voice plays at.
+ */
+object TalkChime {
+    const val RATE = 24_000
+    fun ready(): ByteArray = notes(listOf(660.0 to 0.09, 990.0 to 0.13))
+    fun ended(): ByteArray = notes(listOf(990.0 to 0.09, 660.0 to 0.13))
+    private fun notes(parts: List<Pair<Double, Double>>, level: Double = 0.22): ByteArray {
+        val samples = parts.flatMap { (hz, seconds) ->
+            val n = (seconds * RATE).toInt(); val fade = (0.012 * RATE).toInt()
+            (0 until n).map { i ->
+                val env = minOf(1.0, i / fade.toDouble(), (n - 1 - i) / fade.toDouble())
+                (kotlin.math.sin(2 * Math.PI * hz * i / RATE) * env * level * Short.MAX_VALUE).toInt().toShort()
+            }
+        }
+        return ByteArray(samples.size * 2).also { out -> samples.forEachIndexed { i, s -> out[i * 2] = (s.toInt() and 255).toByte(); out[i * 2 + 1] = (s.toInt() shr 8).toByte() } }
+    }
+}

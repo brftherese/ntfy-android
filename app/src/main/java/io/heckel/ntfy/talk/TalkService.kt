@@ -48,6 +48,7 @@ class TalkService : Service() {
         val url = TalkPrefs.url(this) ?: return stopTalk()
         val secret = TalkPrefs.secret(this) ?: return stopTalk()
         session = java.util.UUID.randomUUID().toString().replace("-", "")
+        chimed = false
         running = true; active = true; TalkPolicy.live = true; TalkOverlay.update(TalkUiState(TalkState.CONNECTING))
         communicationDevice.start()
         pausedPlayer = AudioPauseController.pause(this)
@@ -90,6 +91,8 @@ class TalkService : Service() {
             override fun onMessage(ws: WebSocket, text: String) {
                 val event = TalkEventParser.parse(text) ?: return
                 machine.event(event); TalkOverlay.update(machine.ui)
+                // Ready to listen: the rising chime, once a Talk (a reconnect stays quiet), ahead of anything she says.
+                if (event is TalkEvent.Text && event.type == "config" && !chimed) { chimed = true; playback.offer(TalkChime.ready()) }
                 if (machine.ended) stopTalk()
                             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) { playback.offer(bytes.toByteArray()) }
@@ -103,6 +106,7 @@ class TalkService : Service() {
     }
 
     private var audioStarted = false
+    private var chimed = false
     @Volatile private var speaker: AudioTrack? = null
     /** One conversation for the whole Talk, kept across a reconnect so she remembers what he just said. */
     private var session = ""
@@ -144,6 +148,18 @@ class TalkService : Service() {
         }
     }
 
+    private fun playEndChime() {
+        val pcm = TalkChime.ended()
+        runCatching {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(TalkChime.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size).build()
+            track.write(pcm, 0, pcm.size); track.play()
+            Handler(Looper.getMainLooper()).postDelayed({ runCatching { track.release() } }, 600)
+        }
+    }
+
     private fun requestFocus() {
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
@@ -173,6 +189,8 @@ class TalkService : Service() {
             TalkOverlay.show(this)
             after?.invoke()
         }
+        // The falling chime, unless music is taking over (it would sound over it) or a phone call is ringing.
+        if (chimed && after == null && !io.heckel.ntfy.msg.SpeechPlayer.ringingOrInCall(this)) playEndChime()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
     override fun onDestroy() { stopTalk(); instance = null; super.onDestroy() }

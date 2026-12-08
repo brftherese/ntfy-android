@@ -39,4 +39,12 @@ class TalkLogicTest {
         org.junit.Assert.assertTrue(TalkPolicy.endsTalk(14))  // USAGE_GAME
         listOf(0, 2, 5, 6, 12, 16).forEach { org.junit.Assert.assertFalse("usage $it", TalkPolicy.endsTalk(it)) }
     }
+    @Test fun chimesAreShortAndQuiet() {
+        for (pcm in listOf(TalkChime.ready(), TalkChime.ended())) {
+            val seconds = pcm.size / 2.0 / TalkChime.RATE
+            org.junit.Assert.assertTrue("brief: $seconds s", seconds in 0.15..0.3)
+            val peak = (0 until pcm.size / 2).maxOf { kotlin.math.abs(((pcm[it * 2].toInt() and 255) or (pcm[it * 2 + 1].toInt() shl 8)).toShort().toInt()) }
+            org.junit.Assert.assertTrue("not loud: $peak", peak in 3000..8000)
+        }
+    }
 }
