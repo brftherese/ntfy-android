@@ -200,7 +200,9 @@ class SpeechPlayer(private val context: Context, private val repository: Reposit
             // Replaced by a newer push: that one speaks now, so nothing resumes yet.
             val superseded = synchronized(stateLock) { jobGeneration != generation && executor.queue.isNotEmpty() }
             if (listen) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                val started = runCatching { ListenActivity.maybeListen(context.applicationContext, notification!!) }.onFailure { Log.w(TAG, "Could not listen", it) }.getOrDefault(false)
+                val n = notification!!
+                val started = runCatching { io.heckel.ntfy.talk.TalkStartActivity.answer(context.applicationContext, n.sequenceId.ifBlank { n.id }) }.onFailure { Log.w(TAG, "Could not start Talk", it) }.getOrDefault(false) ||
+                    runCatching { ListenActivity.maybeListen(context.applicationContext, n) }.onFailure { Log.w(TAG, "Could not listen", it) }.getOrDefault(false)
                 if (!started) { ListenActivity.releaseFocus(); resumeAfter(context.applicationContext) }
             } else if (!superseded) resumeAfter(context.applicationContext)
         }

@@ -27,6 +27,10 @@ class TalkService : Service() {
     private var audio: AudioManager? = null
     private var focus: AudioFocusRequest? = null
     private var pausedPlayer = false
+    /** The card he is answering (its ntfy sequence id), told to infinity with the first words (own66). */
+    private var answering: String? = null
+    /** Started right after a card was read: what the reading paused is Talk's to resume. */
+    private var resumeAfterTalk = false
     private var recorder: AudioRecord? = null
     private lateinit var communicationDevice: CommunicationDeviceSession
 
@@ -39,6 +43,10 @@ class TalkService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        if (!running && intent != null) {
+            answering = intent.getStringExtra(EXTRA_ANSWERING)?.takeIf { it.isNotBlank() }
+            resumeAfterTalk = intent.getBooleanExtra(EXTRA_RESUME_AFTER, false)
+        }
         if (intent?.action == STOP) stopTalk()
         else if (intent?.action == START && !running) startTalk()
         else if (intent?.action == TOGGLE && running) stopTalk()
@@ -57,8 +65,11 @@ class TalkService : Service() {
         // "The greetings", 2026-12-08). A headset keeps its call link.
         car = carName()
         if (car == null) communicationDevice.start()
-        pausedPlayer = AudioPauseController.pause(this)
+        pausedPlayer = AudioPauseController.pause(this) || resumeAfterTalk
+        resumeAfterTalk = false
         requestFocus()
+        // The card's reading kept its focus so his book stayed paused; Talk holds it now.
+        io.heckel.ntfy.msg.ListenActivity.releaseFocus()
         watchPlayback()
         watchDevices()
         droppedAt = 0L; attempt = 0
@@ -126,7 +137,7 @@ class TalkService : Service() {
                 if (ws !== socket) { ws.close(1000, "stale"); return }
                 if (droppedAt != 0L) { TalkOverlay.notice("Back"); updateNotification("Connected") }
                 droppedAt = 0L; attempt = 0
-                ws.send(org.json.JSONObject().put("audio_format", "duplex16").put("client", "ntfy-talk/${io.heckel.ntfy.BuildConfig.VERSION_NAME}").put("session", session).put("route", route()).toString())
+                ws.send(org.json.JSONObject().put("audio_format", "duplex16").put("client", "ntfy-talk/${io.heckel.ntfy.BuildConfig.VERSION_NAME}").put("session", session).put("route", route()).also { m -> answering?.let { m.put("answering", it) }; answering = null }.toString())
                 startAudio(ws); updateNotification("Connected")
             }
             override fun onMessage(ws: WebSocket, text: String) {
@@ -312,7 +323,9 @@ class TalkService : Service() {
         @Volatile private var active = false
         @Volatile private var instance: TalkService? = null
         fun isRunning() = active
-        fun startExplicit(context: android.content.Context) { try { ContextCompat.startForegroundService(context, Intent(context, TalkService::class.java).setAction(START)) } catch (e: Exception) { Toast.makeText(context, "Talk could not start", Toast.LENGTH_SHORT).show() } }
+        const val EXTRA_ANSWERING = "answering"
+        const val EXTRA_RESUME_AFTER = "resume_after"
+        fun startExplicit(context: android.content.Context, answering: String? = null, resumeAfter: Boolean = false) { try { ContextCompat.startForegroundService(context, Intent(context, TalkService::class.java).setAction(START).putExtra(EXTRA_ANSWERING, answering).putExtra(EXTRA_RESUME_AFTER, resumeAfter)) } catch (e: Exception) { Toast.makeText(context, "Talk could not start", Toast.LENGTH_SHORT).show() } }
         fun stop(context: android.content.Context) { context.stopService(Intent(context, TalkService::class.java)) }
         fun start(context: android.content.Context) { try { ContextCompat.startForegroundService(context, Intent(context, TalkService::class.java).setAction(TOGGLE)) } catch (e: Exception) { Toast.makeText(context, "Talk could not start", Toast.LENGTH_SHORT).show() } }
         fun stopForPlayer(context: android.content.Context, after: () -> Unit) {
