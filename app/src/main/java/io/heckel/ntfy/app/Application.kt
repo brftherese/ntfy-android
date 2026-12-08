@@ -34,7 +34,12 @@ class Application : Application() {
         }
         registerNetworkCallback()
         io.heckel.ntfy.msg.SpeechStopOverlay.install(this)
+        // own53 could hide the pill by accident (a swipe down that began on it); bring it back once.
+        getSharedPreferences("talk", MODE_PRIVATE).let { p -> if (!p.getBoolean("unhidden_own56", false)) p.edit().putBoolean("shown", true).putBoolean("unhidden_own56", true).apply() }
         io.heckel.ntfy.talk.TalkOverlay.show(this)
+        // Once more a moment later: a process started by an update or a push can come up before the window
+        // system will take its overlay (own54: the pill was missing after the update).
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ io.heckel.ntfy.talk.TalkOverlay.show(this) }, 3000)
         registerTalkOverlayReceiver()
         // Pebble build (-pebble-own7): nothing stale outlives a day, whatever happens to a delete (the owner,
         // 2026-11-21). Set once over his old setting; he can still change it in Settings afterwards.
