@@ -20,7 +20,9 @@ object TalkOverlay {
         if (!TalkPrefs.shown(context)) { io.heckel.ntfy.util.Log.d("TalkOverlay", "not shown: hidden by him"); return }
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         if (keyguard.isKeyguardLocked) { io.heckel.ntfy.util.Log.d("TalkOverlay", "not shown: locked"); return }
-        if (pill != null) return
+        // A pill whose window is gone (its process restarted under it, or the window system dropped it) is put back.
+        if (pill?.isAttachedToWindow == true) return
+        if (pill != null) dismiss()
         if (!android.provider.Settings.canDrawOverlays(context)) { io.heckel.ntfy.util.Log.w("TalkOverlay", "not shown: no overlay permission"); return }
         window = context.getSystemService(WindowManager::class.java)
         val p = context.getSharedPreferences("talk", Context.MODE_PRIVATE)
@@ -30,7 +32,7 @@ object TalkOverlay {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downX=e.rawX; downY=e.rawY; moved=false; true }
                 MotionEvent.ACTION_MOVE -> { val dx=(e.rawX-downX).toInt(); val dy=(e.rawY-downY).toInt(); if(abs(dx)+abs(dy)>12)moved=true; params?.x=(params?.x?:0)+dx; params?.y=(params?.y?:0)+dy; downX=e.rawX;downY=e.rawY; window?.updateViewLayout(pill,params); if (moved && target == null) { target=TextView(context).apply { text="×"; textSize=28f; setTextColor(Color.WHITE); gravity=Gravity.CENTER; background=rounded(0xffb71c1c.toInt()) }; val tp=WindowManager.LayoutParams(dp(context,64),dp(context,64),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,-3).apply { gravity=Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y=dp(context,32) }; window?.addView(target,tp) }; true }
-                MotionEvent.ACTION_UP -> { if (!moved) TalkService.start(context); else if (onTarget(context, e.rawX, e.rawY)) hide(context) else p.edit().putInt("x",params?.x?:0).putInt("y",params?.y?:0).apply(); target?.let { runCatching { window?.removeView(it) } }; target=null; true }
+                MotionEvent.ACTION_UP -> { if (!moved) TalkService.start(context); else if (onTarget(context, e.rawX, e.rawY)) putAway(context) else p.edit().putInt("x",params?.x?:0).putInt("y",params?.y?:0).apply(); target?.let { runCatching { window?.removeView(it) } }; target=null; true }
                 else -> true
             }
         }
@@ -81,6 +83,13 @@ object TalkOverlay {
     private fun dp(context: Context, v: Int) = (v * context.resources.displayMetrics.density).toInt()
     fun notice(text: String) { pill?.post { pill?.text=text } }
     fun hide(context: Context) { TalkPrefs.setShown(context,false); dismiss() }
+    /** Dropped on the ×: out of the way until he next unlocks the phone, never off for good, since a stray drag
+     *  (in the car, or a swipe that began on it) left him without Talk until he found the Settings switch (12-08).
+     *  The switch in Settings is the way to turn it off. */
+    private fun putAway(context: Context) {
+        dismiss()
+        Toast.makeText(context, "Talk hidden until you unlock. Settings › Show Talk pill turns it off.", Toast.LENGTH_LONG).show()
+    }
     fun dismiss() { target?.let { runCatching { window?.removeView(it) } }; target=null; pill?.let { runCatching { window?.removeView(it) } }; pill=null }
     private fun rounded(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius=100f }
 }

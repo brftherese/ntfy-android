@@ -167,6 +167,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             setPreferencesFromResource(R.xml.main_preferences, rootKey)
             findPreference<SwitchPreferenceCompat>(getString(R.string.settings_talk_pill_key))?.apply {
                 isChecked = TalkPrefs.shown(requireContext())
+                if (isChecked) TalkOverlay.show(requireContext()) // on means on screen, whatever happened to it
                 setOnPreferenceChangeListener { _, value ->
                     val shown = value as Boolean
                     TalkPrefs.setShown(requireContext(), shown)

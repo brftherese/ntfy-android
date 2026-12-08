@@ -1,5 +1,7 @@
 package io.heckel.ntfy.app
 
+import io.heckel.ntfy.BuildConfig
+
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
@@ -35,7 +37,9 @@ class Application : Application() {
         registerNetworkCallback()
         io.heckel.ntfy.msg.SpeechStopOverlay.install(this)
         // own53 could hide the pill by accident (a swipe down that began on it); bring it back once.
-        getSharedPreferences("talk", MODE_PRIVATE).let { p -> if (!p.getBoolean("unhidden_own56", false)) p.edit().putBoolean("shown", true).putBoolean("unhidden_own56", true).apply() }
+        // Every update brings the pill back on (the owner, 2026-12-08: "talk pill is disabled by default every time
+        // the app is reinstalled"); only the Settings switch turns it off for good, and only until the next update.
+        getSharedPreferences("talk", MODE_PRIVATE).let { p -> if (p.getInt("shown_version", 0) != BuildConfig.VERSION_CODE) p.edit().putBoolean("shown", true).putInt("shown_version", BuildConfig.VERSION_CODE).apply() }
         io.heckel.ntfy.talk.TalkOverlay.show(this)
         // Once more a moment later: a process started by an update or a push can come up before the window
         // system will take its overlay (own54: the pill was missing after the update).
