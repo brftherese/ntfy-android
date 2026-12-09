@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * it removed nothing (0.03 dB), and on his Pixel 11 (2026-12-08) her "Let me check." came back as his turn.
  * Indexes are speaker frames, as playbackHeadPosition counts them.
  */
-class PlayedReference(private val size: Int = 48_000) {
+class PlayedReference(private val size: Int = 48_000, private val lead: Int = 1_536) {
     private val ring = ShortArray(size)
     private var written = 0L
     private var taken = 0L
@@ -21,9 +21,11 @@ class PlayedReference(private val size: Int = 48_000) {
     }
     /** Whatever was written past [at] will not play (flushed). */
     @Synchronized fun clear(at: Long) { written = at }
-    /** The [out].size samples that ended at the play head; it follows the head when it jumps or stalls. */
+    /** The [out].size samples that end [lead] past the play head; it follows the head when it jumps or stalls.
+     *  The lead (64 ms): as each of her lines started, the head lagged the sound and the first 60 ms of echo got
+     *  through, enough for her to stop herself (own68, 2026-12-08). The filter keeps 256 ms, so early is safe. */
     @Synchronized fun take(head: Long, out: ShortArray) {
-        val target = head - out.size
+        val target = head - out.size + lead
         if (kotlin.math.abs(taken - target) > out.size * 2) taken = target
         for (i in out.indices) {
             val at = taken + i

@@ -5,7 +5,7 @@ import org.junit.Test
 
 class TalkLogicTest {
     @Test fun referenceFollowsThePlayHeadNotTheWrites() {
-        val ref = PlayedReference(); val out = ShortArray(768)
+        val ref = PlayedReference(lead = 0); val out = ShortArray(768)
         ref.wrote(0, ShortArray(12_000) { (it % 30000).toShort() })  // half a second queued at once
         ref.take(768, out); assertEquals(0, out[0].toInt()); assertEquals(767, out[767].toInt())
         ref.take(1536, out); assertEquals(768, out[0].toInt())      // tiles frame by frame
@@ -14,6 +14,8 @@ class TalkLogicTest {
         ref.clear(9000)                                               // flushed after the head
         ref.take(9768, out); assertEquals(0, out[0].toInt()); assertEquals(0, out[767].toInt())
         ref.take(12_000, out); assertTrue(out.all { it.toInt() == 0 })   // silence after she stops
+        val early = PlayedReference(); early.wrote(0, ShortArray(12_000) { it.toShort() })
+        early.take(3000, out); assertEquals(3000 - 768 + 1536, out[0].toInt())  // 64 ms ahead of the head
     }
     @Test fun frameHasMicThenDownsampledReference() {
         val b = TalkFrame.pack(ShortArray(512) { it.toShort() }, ShortArray(768) { (it * 2).toShort() })
