@@ -4,6 +4,35 @@ import android.content.Context
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/**
+ * What the speaker has actually played, for the server's echo filter: each microphone frame carries the
+ * samples that sounded during it. Until own68 the reference was taken as samples were *written* to the
+ * speaker, whose half-second buffer put it ~0.5 s ahead of the sound, past the filter's 0.26 s of history:
+ * it removed nothing (0.03 dB), and on his Pixel 11 (2026-12-08) her "Let me check." came back as his turn.
+ * Indexes are speaker frames, as playbackHeadPosition counts them.
+ */
+class PlayedReference(private val size: Int = 48_000) {
+    private val ring = ShortArray(size)
+    private var written = 0L
+    private var taken = 0L
+    @Synchronized fun wrote(at: Long, samples: ShortArray) {
+        samples.forEachIndexed { i, v -> ring[((at + i) % size).toInt()] = v }
+        written = at + samples.size
+    }
+    /** Whatever was written past [at] will not play (flushed). */
+    @Synchronized fun clear(at: Long) { written = at }
+    /** The [out].size samples that ended at the play head; it follows the head when it jumps or stalls. */
+    @Synchronized fun take(head: Long, out: ShortArray) {
+        val target = head - out.size
+        if (kotlin.math.abs(taken - target) > out.size * 2) taken = target
+        for (i in out.indices) {
+            val at = taken + i
+            out[i] = if (at >= 0 && at < written && at >= written - size) ring[(at % size).toInt()] else 0
+        }
+        taken += out.size
+    }
+}
+
 /** Protocol-only code kept free of Android networking/audio details. */
 object TalkFrame {
     const val MIC_SAMPLES = 512

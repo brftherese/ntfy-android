@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TalkLogicTest {
+    @Test fun referenceFollowsThePlayHeadNotTheWrites() {
+        val ref = PlayedReference(); val out = ShortArray(768)
+        ref.wrote(0, ShortArray(12_000) { (it % 30000).toShort() })  // half a second queued at once
+        ref.take(768, out); assertEquals(0, out[0].toInt()); assertEquals(767, out[767].toInt())
+        ref.take(1536, out); assertEquals(768, out[0].toInt())      // tiles frame by frame
+        ref.take(1600, out); assertEquals(1536, out[0].toInt())     // a little head jitter keeps the run
+        ref.take(9000, out); assertEquals(9000 - 768, out[0].toInt()) // far off: back on the head
+        ref.clear(9000)                                               // flushed after the head
+        ref.take(9768, out); assertEquals(0, out[0].toInt()); assertEquals(0, out[767].toInt())
+        ref.take(12_000, out); assertTrue(out.all { it.toInt() == 0 })   // silence after she stops
+    }
     @Test fun frameHasMicThenDownsampledReference() {
         val b = TalkFrame.pack(ShortArray(512) { it.toShort() }, ShortArray(768) { (it * 2).toShort() })
         assertEquals(2048, b.size)

@@ -196,15 +196,13 @@ class TalkService : Service() {
     @Volatile private var speaker: AudioTrack? = null
     /** One conversation for the whole Talk, kept across a reconnect so she remembers what he just said. */
     private var session = ""
-    // What the speaker was given, in order, taken 768 samples (32 ms at 24 kHz) per microphone frame, so the
-    // server's echo filter gets each played sample once, about when it sounded. Until own57 the last 768
-    // written were sent again with every frame, long after she had stopped speaking.
-    private val reference = ArrayDeque<Short>(24_000)
+    // What the speaker played, 768 samples (32 ms at 24 kHz) per microphone frame, by its play head (own68).
+    private val reference = PlayedReference()
     /** He talked over her: drop what is queued, what the speaker still holds, and its echo reference. */
     private fun flushPlayback() {
         playback.clear()
         speaker?.let { runCatching { it.pause(); it.flush(); it.play(); framesWritten = it.playbackHeadPosition } }
-        synchronized(reference) { reference.clear() }
+        reference.clear(framesWritten.toLong())
     }
     private val machine = TalkMachine { flushPlayback() }
     private fun startAudio(ws: WebSocket) {
@@ -231,7 +229,7 @@ class TalkService : Service() {
                     val pending = framesWritten - (speaker?.playbackHeadPosition ?: framesWritten)
                     if (pending > 0) speakingAt = SystemClock.elapsedRealtime()
                     if (TalkPolicy.carMuted(car != null, SystemClock.elapsedRealtime() - speakingAt)) mic.fill(0)
-                    synchronized(reference) { for (i in played.indices) played[i] = reference.removeFirstOrNull() ?: 0 }
+                    reference.take((speaker?.playbackHeadPosition ?: framesWritten).toLong(), played)
                     socket?.send(ByteString.of(*TalkFrame.pack(mic, played)))  // the live socket: after a reconnect, the new one
                 }
             }
@@ -241,8 +239,8 @@ class TalkService : Service() {
         playThread = thread(name = "talk-speaker") {
             while (running) playback.takeOrNull()?.let { bytes ->
                 val shorts = ShortArray(bytes.size / 2) { (bytes[it * 2].toInt() and 255 or (bytes[it * 2 + 1].toInt() shl 8)).toShort() }
+                reference.wrote(framesWritten.toLong(), shorts)  // before it can play
                 track.write(bytes, 0, bytes.size); framesWritten += bytes.size / 2
-                synchronized(reference) { shorts.forEach { reference.addLast(it) }; while (reference.size > 24_000) reference.removeFirst() }
             }
             speaker = null
             // The falling chime, on this same voice channel (silent mode muted the system sound it used until own61):
