@@ -1,5 +1,6 @@
 package io.heckel.ntfy.ui
 
+import io.heckel.ntfy.util.viewIntent
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.Intent.ACTION_VIEW
@@ -979,7 +980,7 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
             handleActionModeClick(notification)
         } else if (notification.click != "") {
             try {
-                startActivity(Intent(ACTION_VIEW, notification.click.toUri()))
+                startActivity(viewIntent(this, notification.click))
             } catch (e: Exception) {
                 Log.w(TAG, "Cannot open click URL", e)
                 runOnUiThread {

@@ -220,8 +220,8 @@ class NotificationService(val context: Context) {
         } else {
             try {
                 val uri = notification.click.toUri()
-                val viewIntent = PendingIntent.getActivity(context, Random().nextInt(), Intent(Intent.ACTION_VIEW, uri), PendingIntent.FLAG_IMMUTABLE)
-                builder.setContentIntent(viewIntent)
+                val pending = PendingIntent.getActivity(context, Random().nextInt(), viewIntent(context, uri), PendingIntent.FLAG_IMMUTABLE)
+                builder.setContentIntent(pending)
             } catch (_: Exception) {
                 builder.setContentIntent(detailActivityIntent(subscription))
             }
@@ -344,7 +344,7 @@ class NotificationService(val context: Context) {
     private fun addViewUserActionWithoutClear(builder: NotificationCompat.Builder, wearableExtender: NotificationCompat.WearableExtender, action: Action) {
         try {
             val url = action.url ?: return
-            val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+            val intent = viewIntent(context, url).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
             val pendingIntent = PendingIntent.getActivity(context, Random().nextInt(), intent, PendingIntent.FLAG_IMMUTABLE)
@@ -583,7 +583,7 @@ class NotificationService(val context: Context) {
 
             // Immediately start the actual activity
             try {
-                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                val intent = viewIntent(this, url).apply {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(intent)

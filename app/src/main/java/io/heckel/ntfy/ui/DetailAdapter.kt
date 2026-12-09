@@ -542,7 +542,7 @@ class DetailAdapter(private val activity: Activity, private val lifecycleScope: 
         private fun runViewAction(context: Context, action: Action) {
             try {
                 val url = action.url ?: return
-                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                val intent = viewIntent(context, url).apply {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(intent)
