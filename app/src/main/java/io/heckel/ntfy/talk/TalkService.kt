@@ -64,7 +64,7 @@ class TalkService : Service() {
         // hands-free link carries only telephone-band audio, which the recognizer misheard ("Office of Readings" as
         // "The greetings", 2026-12-08). A headset keeps its call link.
         car = carName()
-        if (car == null) communicationDevice.start()
+        if (car == null && communicationDevice.start() == "phone") communicationDevice.startSpeaker()
         pausedPlayer = AudioPauseController.pause(this) || resumeAfterTalk
         resumeAfterTalk = false
         requestFocus()
@@ -93,12 +93,12 @@ class TalkService : Service() {
                 if (!running) return
                 if (car == null && added.any { TalkPolicy.callDevice(it.type) && TalkPolicy.isCar(it.productName?.toString()) }) {
                     // Into the car mid-Talk: the stereo takes her voice by itself; the microphone stays the phone's.
-                    car = carName(); if (communicationDevice.routed) communicationDevice.release(); preferPhoneMic()
+                    car = carName(); communicationDevice.release(); preferPhoneMic()
                 } else if (car == null && !communicationDevice.routed && added.any { TalkPolicy.callDevice(it.type) }) communicationDevice.start()
             }
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
                 if (running && car != null && removed.any { TalkPolicy.isCar(it.productName?.toString()) }) car = carName()
-                if (running && communicationDevice.routed && removed.any { TalkPolicy.callDevice(it.type) }) { communicationDevice.release(); communicationDevice.start() }
+                if (running && communicationDevice.routed && removed.any { TalkPolicy.callDevice(it.type) }) { communicationDevice.release(); if (communicationDevice.start() == "phone") communicationDevice.startSpeaker() }
             }
         }.also { manager.registerAudioDeviceCallback(it, Handler(Looper.getMainLooper())) }
     }
@@ -212,11 +212,11 @@ class TalkService : Service() {
         recorder = rec
         if (car != null) preferPhoneMic()
         endChime = false; framesWritten = 0; speakingAt = 0L
-        // On the car or a headset: the call channel (the car's call link and volume). On the phone itself: the assistant
-        // channel, which follows his media volume; the call channel played through the quiet speakerphone path at the
-        // call volume (the owner, 2026-12-08: "Volume is really low in general"). The server's echo filter takes the
-        // reference from these frames either way.
-        val usage = if (communicationDevice.routed) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT
+        // A headset or the phone itself: the call channel, so the phone's own echo canceller takes her out of his
+        // microphone before the server's filter does (own70: on the assistant channel, own63-69, it never saw her and
+        // her echo cut her answers off). In the car: the stereo, on the assistant channel (own65). The server's echo
+        // filter takes the reference from these frames either way.
+        val usage = if (car != null) AudioAttributes.USAGE_ASSISTANT else AudioAttributes.USAGE_VOICE_COMMUNICATION
         val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(24_000).build()
         speaker = track
         rec.startRecording(); track.play()
