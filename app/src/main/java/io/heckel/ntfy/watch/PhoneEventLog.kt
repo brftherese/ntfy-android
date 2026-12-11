@@ -31,6 +31,36 @@ object PhoneEventLog {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var callCallback: Any? = null
+    private var sessionsListener: android.media.session.MediaSessionManager.OnActiveSessionsChangedListener? = null
+    private val readerControllers = mutableMapOf<android.media.session.MediaSession.Token, android.media.session.MediaController>()
+    private const val READER = "io.elevenlabs.readerapp"
+
+    // ElevenReader's player (infinity's reader guard, src/lib/books/reader-guard.js): "media" only when something real
+    // happened, never on its routine position updates: play/pause, a new item, or a position that doesn't follow the
+    // clock (more than 3 s off where it should be: a seek, a jump back, a loop).
+    private class ReaderCallback : android.media.session.MediaController.Callback() {
+        private var state = -1; private var pos = 0L; private var at = 0L; private var speed = 1f
+        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) { note("media") }
+        override fun onPlaybackStateChanged(s: android.media.session.PlaybackState?) {
+            if (s == null) return
+            val expected = if (state == android.media.session.PlaybackState.STATE_PLAYING) pos + ((s.lastPositionUpdateTime - at) * speed).toLong() else pos
+            val jumped = Math.abs(s.position - expected) > 3_000
+            if (s.state != state || jumped) note("media")
+            state = s.state; pos = s.position; at = s.lastPositionUpdateTime; speed = if (s.playbackSpeed > 0f) s.playbackSpeed else 1f
+        }
+    }
+    private val readerCallbacks = mutableMapOf<android.media.session.MediaSession.Token, ReaderCallback>()
+
+    private fun follow(controllers: List<android.media.session.MediaController>?) {
+        val now = controllers.orEmpty().filter { it.packageName == READER }
+        for ((token, mc) in readerControllers.toMap()) if (now.none { it.sessionToken == token }) {
+            readerCallbacks.remove(token)?.let { mc.unregisterCallback(it) }; readerControllers.remove(token)
+        }
+        for (mc in now) if (mc.sessionToken !in readerControllers) {
+            val cb = ReaderCallback(); mc.registerCallback(cb, android.os.Handler(android.os.Looper.getMainLooper()))
+            readerControllers[mc.sessionToken] = mc; readerCallbacks[mc.sessionToken] = cb; note("media")
+        }
+    }
 
     fun note(kind: String) { Log.i(TAG, kind) }
 
@@ -100,6 +130,14 @@ object PhoneEventLog {
                 callCallback = cb
             }
         }.onFailure { Log.w(TAG, "calls: ${it.message}") }
+        runCatching {
+            val msm = app.getSystemService(android.media.session.MediaSessionManager::class.java)
+            val component = android.content.ComponentName(app, MessagesListener::class.java)
+            val l = android.media.session.MediaSessionManager.OnActiveSessionsChangedListener { follow(it) }
+            msm.addOnActiveSessionsChangedListener(l, component)
+            sessionsListener = l
+            follow(msm.getActiveSessions(component))
+        }.onFailure { Log.w(TAG, "media: ${it.message}") }
         note("ready")
     }
 
@@ -113,5 +151,9 @@ object PhoneEventLog {
         thermalListener = null
         if (Build.VERSION.SDK_INT >= 31) (callCallback as? TelephonyCallback)?.let { cb -> runCatching { app.getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(cb) } }
         callCallback = null
+        sessionsListener?.let { l -> runCatching { app.getSystemService(android.media.session.MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(l) } }
+        sessionsListener = null
+        for ((token, mc) in readerControllers) readerCallbacks[token]?.let { runCatching { mc.unregisterCallback(it) } }
+        readerControllers.clear(); readerCallbacks.clear()
     }
 }
