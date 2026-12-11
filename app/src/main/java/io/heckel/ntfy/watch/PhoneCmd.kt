@@ -279,11 +279,16 @@ object PhoneCmd {
         p.outputStream.close()
         val out = java.io.ByteArrayOutputStream(); val err = java.io.ByteArrayOutputStream()
         val readers = listOf(Thread { p.inputStream.copyTo(out) }, Thread { p.errorStream.copyTo(err) }).onEach { it.start() }
-        val ended = p.waitFor(timeoutMs.coerceIn(1_000, 170_000), TimeUnit.MILLISECONDS)
+        // Shizuku's remote process answers exitValue() with IllegalStateException while it runs, which Java's timed
+        // waitFor doesn't expect (own85: "process hasn't exited" at once): the plain wait, in a thread, with a limit.
+        var exit = -1
+        val waiter = Thread { exit = runCatching { p.waitFor() }.getOrDefault(-1) }.apply { start() }
+        waiter.join(timeoutMs.coerceIn(1_000, 170_000))
+        val ended = !waiter.isAlive
         if (!ended) p.destroy()
         readers.forEach { it.join(2_000) }
         val cap = { b: java.io.ByteArrayOutputStream -> b.toString("UTF-8").let { if (it.length > 3_000_000) it.takeLast(3_000_000) else it } }
-        return JSONObject().put("code", if (ended) p.exitValue() else 124).put("stdout", cap(out)).put("stderr", cap(err)).put("uncertain", !ended)
+        return JSONObject().put("code", if (ended) exit else 124).put("stdout", cap(out)).put("stderr", cap(err)).put("uncertain", !ended)
     }
 
     private fun reply(c: Context, body: JSONObject) {
