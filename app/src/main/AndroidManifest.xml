@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/> <!-- To reschedule the websocket retry -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/> <!-- As of Android 13, we need to ask for permission to post notifications -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/> <!-- Allows to ignore battery optimization without going to the settings -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/> <!-- infinity: a Bluetooth connect or disconnect wakes the phone watch (watch/PhoneEventLog.kt); granted by grant-permissions.sh -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE"/> <!-- infinity: a call's start or end wakes the phone watch; granted by grant-permissions.sh -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/> <!-- infinity: a spoken answer to a card tagged listen (ListenActivity) -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/> <!-- infinity: the car's or headset's microphone while listening -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/> <!-- infinity: opening the listening screen from the background -->

@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 
 class MessagesListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName in WATCHED) PhoneEventLog.note("notification ${WATCHED[sbn.packageName]}")
         try {
             if (!matches(sbn)) return
             val url = getSharedPreferences(PREFS, MODE_PRIVATE).getString(URL_KEY, null) ?: return
@@ -24,7 +25,14 @@ class MessagesListener : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (sbn.packageName in WATCHED) PhoneEventLog.note("notification ${WATCHED[sbn.packageName]}")
+    }
+
+    override fun onListenerDisconnected() { PhoneEventLog.stop() }
+
     override fun onListenerConnected() {
+        PhoneEventLog.start(this)
         try {
             activeNotifications?.filter(::matches)?.forEach(::onNotificationPosted)
         } catch (e: Exception) {
@@ -102,6 +110,8 @@ class MessagesListener : NotificationListenerService() {
         private const val PREFS = "infinity_watch"
         private const val URL_KEY = "url"
         private const val MESSAGES_PACKAGE = "com.google.android.apps.messaging"
+        // Whose notifications wake infinity's phone watch (PhoneEventLog): the kind only, never their text.
+        private val WATCHED = mapOf(MESSAGES_PACKAGE to "messaging", "com.google.android.apps.googlevoice" to "voice")
         private const val TAG_PREFIX = "com.google.android.apps.messaging:incoming_message:"
         private val sender = Executors.newSingleThreadExecutor()
     }
