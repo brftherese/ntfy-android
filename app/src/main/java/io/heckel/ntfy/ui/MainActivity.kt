@@ -219,7 +219,9 @@ class MainActivity : AppCompatActivity(), AddFragment.SubscribeListener, Notific
                 // Update main list
                 adapter.submitList(subscriptions as MutableList<Subscription>)
                 if (it.isEmpty()) {
-                    mainListContainer.visibility = View.GONE
+                    // Pebble build (own87): the pull-to-refresh stays under the empty view, so an empty list can still
+                    // be pulled (the owner, 2026-12-10: "Pull to refresh not even possible" once his cards had cleared).
+                    mainListContainer.visibility = View.VISIBLE
                     noEntries.visibility = View.VISIBLE
                 } else {
                     mainListContainer.visibility = View.VISIBLE

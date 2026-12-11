@@ -145,8 +145,14 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
         }
         subscriptionDao.updateLastNotificationId(notification.subscriptionId, notification.id)
         notificationDao.add(notification)
+        // Pebble build (own87): infinity's hidden commands are kept (so a repeat delivery is still known) but never
+        // listed; they were showing in the topic as raw JSON.
+        if (io.heckel.ntfy.util.splitTags(notification.tags).any { it in HIDDEN_TAGS }) notificationDao.markAsDeleted(notification.id)
         return true
     }
+
+    /** Hides the hidden commands an older build listed. */
+    fun hideCommandNotifications() = HIDDEN_TAGS.forEach { notificationDao.markAsDeletedByTag(it) }
 
     fun updateNotification(notification: Notification) {
         notificationDao.update(notification)
@@ -662,6 +668,7 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
     }
 
     companion object {
+        val HIDDEN_TAGS = setOf("phone-cmd", "maps-navigate", "adb-wifi-on", "termux-start")
         const val SHARED_PREFS_ID = "MainPreferences"
         const val SHARED_PREFS_POLL_WORKER_VERSION = "PollWorkerVersion"
         const val SHARED_PREFS_DELETE_WORKER_VERSION = "DeleteWorkerVersion"

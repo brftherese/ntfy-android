@@ -9,7 +9,7 @@ apply plugin: 'kotlin-android'
 apply plugin: 'com.google.gms.google-services'
 
 // Pebble build: the own build number (versionNameSuffix -pebble-own<N>, versionCode).
-def pebbleOwn = 86
+def pebbleOwn = 87
 
 android {
     namespace "io.heckel.ntfy"

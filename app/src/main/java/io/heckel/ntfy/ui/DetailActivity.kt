@@ -330,7 +330,9 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                 // Show list view
                 adapter.submitList(notifications.toMutableList())
                 if (notifications.isEmpty()) {
-                    mainListContainer.visibility = View.GONE
+                    // Pebble build (own87): the pull-to-refresh stays under the empty view, so an empty list can still
+                    // be pulled (the owner, 2026-12-10: "Pull to refresh not even possible" once his cards had cleared).
+                    mainListContainer.visibility = View.VISIBLE
                     noEntriesText.visibility = View.VISIBLE
                     // Show different text based on whether we're searching or not
                     if (isSearchActive && viewModel.hasSearchQuery()) {
