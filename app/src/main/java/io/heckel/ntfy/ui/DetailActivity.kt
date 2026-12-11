@@ -847,12 +847,20 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
     private fun refresh() {
         Log.d(TAG, "Fetching cached notifications for ${topicShortUrl(subscriptionBaseUrl, subscriptionTopic)}")
+        // Pebble build (own88): pulled on an empty list, the day's Mail card comes back (the owner, 2026-12-10: "Pull to
+        // refresh on empty should bring back the latest updated mail card"): the newest copy the phone holds at once,
+        // and infinity is told, which sends it again if mail was handled since (or if the phone had none).
+        val wasEmpty = adapter.itemCount == 0
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val subscription = repository.getSubscription(subscriptionId) ?: return@launch
                 val newNotifications = poller.poll(subscription)
-                val toastMessage = if (newNotifications.isEmpty()) {
+                val restored = wasEmpty && newNotifications.isEmpty() && repository.restoreLatestMailCard(subscription.id)
+                if (wasEmpty) runCatching { io.heckel.ntfy.watch.PhoneEventLog.send("refresh", org.json.JSONObject().put("topic", subscription.topic).put("restored", restored)) }
+                val toastMessage = if (restored) {
+                    "Mail card brought back"
+                } else if (newNotifications.isEmpty()) {
                     getString(R.string.refresh_message_no_results)
                 } else {
                     getString(R.string.refresh_message_result, newNotifications.size)

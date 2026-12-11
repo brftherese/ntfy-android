@@ -631,6 +631,9 @@ interface NotificationDao {
     @Query("UPDATE notification SET deleted = 1 WHERE id = :notificationId")
     fun markAsDeleted(notificationId: String)
 
+    @Query("SELECT id FROM notification WHERE subscriptionId = :subscriptionId AND sequenceId LIKE 'mail-today-%' AND timestamp > :after ORDER BY timestamp DESC LIMIT 1")
+    fun latestMailCardId(subscriptionId: Long, after: Long): String?
+
     @Query("UPDATE notification SET deleted = 1 WHERE deleted = 0 AND (',' || tags || ',') LIKE ('%,' || :tag || ',%')")
     fun markAsDeletedByTag(tag: String)
 

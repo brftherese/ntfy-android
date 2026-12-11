@@ -151,6 +151,14 @@ class Repository(private val sharedPrefs: SharedPreferences, database: Database)
         return true
     }
 
+    /** Pebble build (own88): infinity's newest Mail card (sequence mail-today-<day>, its last update) back in the list,
+     * if the phone has one from the last day. True when one came back. */
+    fun restoreLatestMailCard(subscriptionId: Long): Boolean {
+        val id = notificationDao.latestMailCardId(subscriptionId, System.currentTimeMillis() / 1000 - 86_400) ?: return false
+        notificationDao.undelete(id)
+        return true
+    }
+
     /** Hides the hidden commands an older build listed. */
     fun hideCommandNotifications() = HIDDEN_TAGS.forEach { notificationDao.markAsDeletedByTag(it) }
 
