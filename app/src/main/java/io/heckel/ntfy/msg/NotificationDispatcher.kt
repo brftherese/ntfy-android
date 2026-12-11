@@ -39,6 +39,11 @@ class NotificationDispatcher(val context: Context, val repository: Repository) {
             io.heckel.ntfy.watch.MapsNav.navigate(context, notification.message)
             return
         }
+        // Pebble build: infinity's phone command while its link to the phone is down (own82); never shown.
+        if (notification.event == ApiService.EVENT_MESSAGE && io.heckel.ntfy.watch.PhoneCmd.handles(subscription, notification)) {
+            io.heckel.ntfy.watch.PhoneCmd.run(context, notification.message)
+            return
+        }
         // Pebble build: infinity's command to start Termux's link script (the link is down); never shown.
         if (notification.event == ApiService.EVENT_MESSAGE && io.heckel.ntfy.watch.TermuxStart.handles(subscription, notification)) {
             io.heckel.ntfy.watch.TermuxStart.start(context)

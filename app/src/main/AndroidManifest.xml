@@ -32,6 +32,11 @@
         <!-- Pebble build: Termux's RUN_COMMAND service (the link restart, own72) -->
         <package android:name="com.termux" />
         <package android:name="com.google.android.gm" /> <!-- infinity: mail links open in Gmail (util/OpenLink.kt) -->
+        <!-- Pebble build: infinity's open command finds apps by their launcher label (watch/PhoneCmd.kt, own82) -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <!-- Pebble build: Open on watch binds Core's PebbleKit 2 service -->
         <intent>
             <action android:name="io.rebble.pebblekit2.SEND_DATA_TO_WATCH" />
