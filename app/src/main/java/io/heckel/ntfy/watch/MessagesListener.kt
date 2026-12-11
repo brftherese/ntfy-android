@@ -14,6 +14,7 @@ import java.util.concurrent.Executors
 class MessagesListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName in WATCHED) PhoneEventLog.note("notification ${WATCHED[sbn.packageName]}")
+        if (sbn.packageName == VOICE_PACKAGE) runCatching { voiceNote(sbn)?.let { PhoneEventLog.send("voice", it) } }
         try {
             if (!matches(sbn)) return
             val url = getSharedPreferences(PREFS, MODE_PRIVATE).getString(URL_KEY, null) ?: return
@@ -27,6 +28,19 @@ class MessagesListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName in WATCHED) PhoneEventLog.note("notification ${WATCHED[sbn.packageName]}")
+    }
+
+    /** A Google Voice notification as infinity's voice watch reads it (voice-watch.js parseVoiceNotifications). */
+    private fun voiceNote(sbn: StatusBarNotification): JSONObject? {
+        val n = sbn.notification
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+        val e = n.extras
+        val title = e.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return null
+        val text = (e.getCharSequence(Notification.EXTRA_TEXT) ?: e.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString() ?: return null
+        if (title.isBlank() || text.isBlank() || n.`when` <= 0) return null
+        return JSONObject().put("key", sbn.key).put("title", title).put("text", text).put("when", n.`when`)
+            .put("subText", e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: "")
+            .put("channel", n.channelId ?: "").put("group", sbn.groupKey ?: "").put("shortcut", n.shortcutId ?: "")
     }
 
     override fun onListenerDisconnected() { PhoneEventLog.stop() }
@@ -111,7 +125,8 @@ class MessagesListener : NotificationListenerService() {
         private const val URL_KEY = "url"
         private const val MESSAGES_PACKAGE = "com.google.android.apps.messaging"
         // Whose notifications wake infinity's phone watch (PhoneEventLog): the kind only, never their text.
-        private val WATCHED = mapOf(MESSAGES_PACKAGE to "messaging", "com.google.android.apps.googlevoice" to "voice")
+        private const val VOICE_PACKAGE = "com.google.android.apps.googlevoice"
+        private val WATCHED = mapOf(MESSAGES_PACKAGE to "messaging", VOICE_PACKAGE to "voice")
         private const val TAG_PREFIX = "com.google.android.apps.messaging:incoming_message:"
         private val sender = Executors.newSingleThreadExecutor()
     }

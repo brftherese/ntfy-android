@@ -21,6 +21,11 @@ import android.util.Log
  * InfinityEvent, holding only the kind of change ("screen", "power", "notification messaging"): never a name, number
  * or text. The watch loop on the phone (infinity's src/lib/phone/watch.js, WATCH_LOOP) waits on that tag and takes its
  * look the moment a line appears. Hosted by the notification listener, which Android keeps bound.
+ *
+ * From own76 the change itself is also sent straight to infinity (POST /phone/event over HTTPS, with Talk's key), with
+ * what it is: which Bluetooth device, screen on or off, charger, battery, call state, ElevenReader's player, a Voice
+ * notification. infinity acts on it at once, without the loop's look, and it arrives even while the phone's SSH
+ * tunnel is down (leaving home, as the car connects). The log line stays: it wakes the loop for what only it reads.
  */
 object PhoneEventLog {
     private const val TAG = "InfinityEvent"
@@ -38,14 +43,14 @@ object PhoneEventLog {
     // ElevenReader's player (infinity's reader guard, src/lib/books/reader-guard.js): "media" only when something real
     // happened, never on its routine position updates: play/pause, a new item, or a position that doesn't follow the
     // clock (more than 3 s off where it should be: a seek, a jump back, a loop).
-    private class ReaderCallback : android.media.session.MediaController.Callback() {
+    private class ReaderCallback(val mc: android.media.session.MediaController) : android.media.session.MediaController.Callback() {
         private var state = -1; private var pos = 0L; private var at = 0L; private var speed = 1f
-        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) { note("media") }
+        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) { media(mc) }
         override fun onPlaybackStateChanged(s: android.media.session.PlaybackState?) {
             if (s == null) return
             val expected = if (state == android.media.session.PlaybackState.STATE_PLAYING) pos + ((s.lastPositionUpdateTime - at) * speed).toLong() else pos
             val jumped = Math.abs(s.position - expected) > 3_000
-            if (s.state != state || jumped) note("media")
+            if (s.state != state || jumped) media(mc)
             state = s.state; pos = s.position; at = s.lastPositionUpdateTime; speed = if (s.playbackSpeed > 0f) s.playbackSpeed else 1f
         }
     }
@@ -57,19 +62,64 @@ object PhoneEventLog {
             readerCallbacks.remove(token)?.let { mc.unregisterCallback(it) }; readerControllers.remove(token)
         }
         for (mc in now) if (mc.sessionToken !in readerControllers) {
-            val cb = ReaderCallback(); mc.registerCallback(cb, android.os.Handler(android.os.Looper.getMainLooper()))
-            readerControllers[mc.sessionToken] = mc; readerCallbacks[mc.sessionToken] = cb; note("media")
+            val cb = ReaderCallback(mc); mc.registerCallback(cb, android.os.Handler(android.os.Looper.getMainLooper()))
+            readerControllers[mc.sessionToken] = mc; readerCallbacks[mc.sessionToken] = cb; media(mc)
         }
     }
 
     fun note(kind: String) { Log.i(TAG, kind) }
 
+    private val sender = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** One change, sent to infinity: {kind, data, at}. Retried briefly; the log line and the loop's look are the fallback. */
+    fun send(kind: String, data: org.json.JSONObject) {
+        val c = registered ?: return
+        val base = io.heckel.ntfy.talk.TalkPrefs.url(c)?.replaceFirst("wss://", "https://")?.replaceFirst("ws://", "http://")?.substringBefore("/voice/") ?: return
+        val secret = io.heckel.ntfy.talk.TalkPrefs.secret(c) ?: return
+        val body = org.json.JSONObject().put("kind", kind).put("data", data).put("at", System.currentTimeMillis()).toString()
+        sender.execute {
+            for (delay in longArrayOf(0, 1_000, 3_000, 10_000)) {
+                if (delay > 0) try { Thread.sleep(delay) } catch (_: InterruptedException) { return@execute }
+                try {
+                    val conn = java.net.URL("$base/phone/event").openConnection() as java.net.HttpURLConnection
+                    conn.requestMethod = "POST"; conn.connectTimeout = 8_000; conn.readTimeout = 8_000; conn.doOutput = true
+                    conn.setRequestProperty("Content-Type", "application/json"); conn.setRequestProperty("Authorization", "Bearer $secret")
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    val status = conn.responseCode; conn.disconnect()
+                    if (status in 200..299 || status in 400..499) return@execute
+                } catch (e: Exception) { Log.w(TAG, "send $kind: ${e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    /** ElevenReader's player as infinity's reader guard reads it (the same fields as ExternalMedia's EXT_STATE). */
+    private fun readerJson(mc: android.media.session.MediaController): org.json.JSONObject {
+        val s = mc.playbackState; val m = mc.metadata
+        val pos = s?.let { st -> if (st.state == android.media.session.PlaybackState.STATE_PLAYING && st.lastPositionUpdateTime > 0)
+            st.position + ((android.os.SystemClock.elapsedRealtime() - st.lastPositionUpdateTime) * st.playbackSpeed).toLong() else st.position }
+        return org.json.JSONObject().put("state", s?.state ?: -1).put("position_ms", pos ?: -1).put("speed", s?.playbackSpeed ?: 0f)
+            .put("actions", s?.actions ?: 0L).put("repeat_mode", -1).put("shuffle_mode", -1)
+            .put("duration_ms", m?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION) ?: -1)
+            .put("title", m?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: "")
+            .put("artist", m?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST) ?: "")
+            .put("album", m?.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM) ?: "")
+            .put("media_id", m?.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID) ?: "")
+            .put("uptime_ms", android.os.SystemClock.elapsedRealtime())
+            .put("clock", java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()))
+    }
+    private fun media(mc: android.media.session.MediaController) { note("media"); runCatching { send("media", readerJson(mc)) } }
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> note("screen")
-                Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> note("power")
-                BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED -> note("bt")
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> { note("screen"); send("screen", org.json.JSONObject().put("on", i.action == Intent.ACTION_SCREEN_ON)) }
+                Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> { note("power"); send("power", org.json.JSONObject().put("plugged", i.action == Intent.ACTION_POWER_CONNECTED)) }
+                BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    note("bt")
+                    // The last two bytes of the address, as infinity's watch keeps devices ("09:9C"), and its name.
+                    val d: BluetoothDevice? = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    val address = runCatching { d?.address }.getOrNull()
+                    if (address != null) send("bt", org.json.JSONObject().put("suffix", address.takeLast(5).uppercase()).put("name", runCatching { d?.name }.getOrNull() ?: org.json.JSONObject.NULL).put("connected", i.action == BluetoothDevice.ACTION_ACL_CONNECTED).put("transport", i.getIntExtra("android.bluetooth.device.extra.TRANSPORT", -1)))
+                }
                 Intent.ACTION_BATTERY_CHANGED -> {
                     // Android sends this every few seconds while charging: only a new level, or a whole degree.
                     val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -77,7 +127,7 @@ object PhoneEventLog {
                     if (level != lastLevel || Math.abs(tenths - lastTenths) >= 10) {
                         val first = lastLevel == -1
                         lastLevel = level; lastTenths = tenths
-                        if (!first) note("battery")
+                        if (!first) { note("battery"); send("battery", org.json.JSONObject().put("level", level).put("temperatureC", tenths / 10.0)) }
                     }
                 }
             }
@@ -124,7 +174,10 @@ object PhoneEventLog {
             if (Build.VERSION.SDK_INT >= 31) {
                 val tm = app.getSystemService(TelephonyManager::class.java)
                 val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
-                    override fun onCallStateChanged(state: Int) { note("call") }
+                    override fun onCallStateChanged(state: Int) {
+                        note("call")
+                        send("call", org.json.JSONObject().put("state", when (state) { TelephonyManager.CALL_STATE_RINGING -> "ringing"; TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"; else -> "idle" }))
+                    }
                 }
                 tm.registerTelephonyCallback(app.mainExecutor, cb)
                 callCallback = cb
