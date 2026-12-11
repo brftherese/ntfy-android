@@ -24,7 +24,7 @@ import android.util.Log
  *
  * From own76 the change itself is also sent straight to infinity (POST /phone/event over HTTPS, with Talk's key), with
  * what it is: which Bluetooth device, screen on or off, charger, battery, call state, ElevenReader's player, a Voice
- * notification. infinity acts on it at once, without the loop's look, and it arrives even while the phone's SSH
+ * notification, and (own77) the Wi-Fi network's name, thermal status and each location fix Android computes anyway. infinity acts on it at once, without the loop's look, and it arrives even while the phone's SSH
  * tunnel is down (leaving home, as the car connects). The log line stays: it wakes the loop for what only it reads.
  */
 object PhoneEventLog {
@@ -150,12 +150,18 @@ object PhoneEventLog {
         // Wi-Fi or cellular, and each new network: the default network's changes.
         runCatching {
             val cm = app.getSystemService(ConnectivityManager::class.java)
-            val cb = object : ConnectivityManager.NetworkCallback() {
+            // With location info (own77): the Wi-Fi network's name, as `cmd wifi status` gives it to the watch loop.
+            val flags = if (Build.VERSION.SDK_INT >= 31) ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO else 0
+            val cb = object : ConnectivityManager.NetworkCallback(flags) {
                 override fun onAvailable(network: Network) { note("network") }
-                override fun onLost(network: Network) { lastTransport = ""; note("network") }
+                override fun onLost(network: Network) { lastTransport = ""; note("network"); wifi(null, true) }
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     val t = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) "wifi" else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) "cell" else "other"
                     if (t != lastTransport) { lastTransport = t; note("network") }
+                    if (t == "wifi") {
+                        val ssid = (if (Build.VERSION.SDK_INT >= 29) caps.transportInfo as? android.net.wifi.WifiInfo else null)?.ssid
+                        if (ssid != null && ssid != android.net.wifi.WifiManager.UNKNOWN_SSID) wifi(ssid.removeSurrounding("\""), true)
+                    } else wifi(null, true)
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
@@ -164,7 +170,7 @@ object PhoneEventLog {
         runCatching {
             if (Build.VERSION.SDK_INT >= 29) {
                 val pm = app.getSystemService(PowerManager::class.java)
-                val l = PowerManager.OnThermalStatusChangedListener { note("thermal") }
+                val l = PowerManager.OnThermalStatusChangedListener { status -> note("thermal"); send("thermal", org.json.JSONObject().put("status", status)) }
                 pm.addThermalStatusListener(app.mainExecutor, l)
                 thermalListener = l
             }
@@ -191,7 +197,32 @@ object PhoneEventLog {
             sessionsListener = l
             follow(msm.getActiveSessions(component))
         }.onFailure { Log.w(TAG, "media: ${it.message}") }
+        // Every fix Android works out for any app (Maps, the Pixel's own services), as it comes: no fix of our own, so
+        // no extra GPS. Sent at most every 30 s unless he moved 150 m, and only fixes within 500 m.
+        runCatching {
+            val lm = app.getSystemService(android.location.LocationManager::class.java)
+            val l = android.location.LocationListener { loc -> location(loc) }
+            lm.requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 0L, 0f, l, android.os.Looper.getMainLooper())
+            locationListener = l
+        }.onFailure { Log.w(TAG, "location: ${it.message}") }
         note("ready")
+    }
+
+    private var lastWifi: String? = "unset"
+    private fun wifi(ssid: String?, changed: Boolean) {
+        if (!changed || ssid == lastWifi) return
+        lastWifi = ssid
+        send("wifi", org.json.JSONObject().put("ssid", ssid ?: org.json.JSONObject.NULL))
+    }
+    private var locationListener: android.location.LocationListener? = null
+    private var lastSent: android.location.Location? = null
+    private fun location(loc: android.location.Location) {
+        if (!loc.hasAccuracy() || loc.accuracy > 500) return
+        val prev = lastSent
+        if (prev != null && loc.time - prev.time < 30_000 && loc.distanceTo(prev) < 150) return
+        lastSent = loc
+        send("location", org.json.JSONObject().put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
+            .put("spd", if (loc.hasSpeed()) loc.speed.toDouble() else org.json.JSONObject.NULL).put("provider", loc.provider ?: "").put("time", loc.time))
     }
 
     fun stop() {
@@ -204,6 +235,8 @@ object PhoneEventLog {
         thermalListener = null
         if (Build.VERSION.SDK_INT >= 31) (callCallback as? TelephonyCallback)?.let { cb -> runCatching { app.getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(cb) } }
         callCallback = null
+        locationListener?.let { l -> runCatching { app.getSystemService(android.location.LocationManager::class.java).removeUpdates(l) } }
+        locationListener = null; lastWifi = "unset"; lastSent = null
         sessionsListener?.let { l -> runCatching { app.getSystemService(android.media.session.MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(l) } }
         sessionsListener = null
         for ((token, mc) in readerControllers) readerCallbacks[token]?.let { runCatching { mc.unregisterCallback(it) } }
