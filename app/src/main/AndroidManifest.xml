@@ -19,6 +19,7 @@
     <uses-permission android:name="android.permission.READ_PHONE_STATE"/> <!-- infinity: a call's start or end wakes the phone watch; granted by grant-permissions.sh -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/> <!-- infinity (own77): the Wi-Fi network's name, and the fixes Android computes for other apps (passive), sent to infinity; granted by grant-permissions.sh -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/> <!-- infinity: without it Android allows location only while the app is in front, and the listener never is -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/> <!-- infinity: a spoken answer to a card tagged listen (ListenActivity) -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/> <!-- infinity: the car's or headset's microphone while listening -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/> <!-- infinity: opening the listening screen from the background -->
