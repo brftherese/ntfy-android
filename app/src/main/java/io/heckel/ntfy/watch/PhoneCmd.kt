@@ -35,8 +35,13 @@ import java.util.concurrent.TimeUnit
  * an ordinary app do and POSTs {id, ok, result | error} to infinity's /phone/result with Talk's key. Acted on only
  * from his own server, never shown. Activities start from the background with the display-over-other-apps grant.
  *
- * Commands: url, navigate, intent, open, media, volume, info, torch, locate. Not here (they need Shizuku): the
- * screen, taps, typing, shell, settings.
+ * Commands: url, navigate, intent, open, media, volume, info, torch, locate; and from own85 sh, a shell command with
+ * Shizuku's access (the app holds its own Shizuku permission), which carries infinity's screen reads, taps, typing and
+ * settings when the link is down (src/lib/phone/ssh.js › viaApp). shizuku-permission asks Shizuku for it once.
+ *
+ * Every command is signed (own85): the message is {p: payload, s: [HMAC-SHA256 of p]} keyed with the SHA-256 (hex) of
+ * Talk's device secret, which only infinity (its stored hash) and this app know: the ntfy token alone, which several
+ * of infinity's services hold, can't make one. A payload older than 5 minutes, or seen before, is refused.
  */
 object PhoneCmd {
     private const val TAG = "InfinityPhoneCmd"
@@ -47,9 +52,31 @@ object PhoneCmd {
         splitTags(notification.tags).contains(TAG_CMD) &&
             (Uri.parse(subscription.baseUrl).host ?: "").let { it == "frft.org" || it.endsWith(".frft.org") }
 
+    private val seen = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    /** The payload, if infinity signed it for this phone and it is fresh and new. */
+    private fun verified(c: Context, message: String): JSONObject? {
+        val m = runCatching { JSONObject(message) }.getOrNull() ?: return null
+        val p = m.optString("p").ifEmpty { return null }
+        val sigs = m.optJSONArray("s") ?: return null
+        val secret = io.heckel.ntfy.talk.TalkPrefs.secret(c) ?: return null
+        val key = java.security.MessageDigest.getInstance("SHA-256").digest(secret.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256")) }
+        val mine = mac.doFinal(p.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        if ((0 until sigs.length()).none { java.security.MessageDigest.isEqual(sigs.optString(it).toByteArray(), mine.toByteArray()) }) { Log.w(TAG, "unsigned command refused"); return null }
+        val c2 = runCatching { JSONObject(p) }.getOrNull() ?: return null
+        if (Math.abs(System.currentTimeMillis() - c2.optLong("at")) > 5 * 60_000) { Log.w(TAG, "stale command refused"); return null }
+        val id = c2.optString("id")
+        synchronized(seen) {
+            if (!seen.add(id)) return null
+            while (seen.size > 500) seen.remove(seen.first())
+        }
+        return c2
+    }
+
     fun run(context: Context, message: String) {
         val app = context.applicationContext
-        val c = runCatching { JSONObject(message) }.getOrNull() ?: return
+        val c = verified(app, message) ?: return
         val id = c.optString("id", "")
         worker.execute {
             val out = try {
@@ -73,6 +100,8 @@ object PhoneCmd {
         "info" -> info(c)
         "torch" -> torch(c, cmd.optString("action", "get"))
         "locate" -> locate(c)
+        "sh" -> sh(need(cmd, "cmd"), cmd.optLong("timeoutMs", 30_000))
+        "shizuku-permission" -> shizukuPermission()
         else -> throw IllegalArgumentException("the phone app can't do ${cmd.optString("t")} without infinity's link")
     }
 
@@ -219,6 +248,42 @@ object PhoneCmd {
         val f = fix ?: throw IllegalStateException("no location within 25 s")
         return JSONObject().put("lat", f.latitude).put("lon", f.longitude).put("acc", f.accuracy.toDouble())
             .put("spd", if (f.hasSpeed()) f.speed.toDouble() else JSONObject.NULL).put("age_s", (System.currentTimeMillis() - f.time) / 1000)
+    }
+
+    private fun shizukuReady() {
+        if (!rikka.shizuku.Shizuku.pingBinder()) {
+            val got = CountDownLatch(1)
+            val l = rikka.shizuku.Shizuku.OnBinderReceivedListener { got.countDown() }
+            rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(l)
+            got.await(3, TimeUnit.SECONDS)
+            rikka.shizuku.Shizuku.removeBinderReceivedListener(l)
+        }
+        if (!rikka.shizuku.Shizuku.pingBinder()) throw IllegalStateException("Shizuku isn't running")
+    }
+
+    private fun shizukuPermission(): String {
+        shizukuReady()
+        if (rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) return "granted"
+        rikka.shizuku.Shizuku.requestPermission(85)
+        return "asked"
+    }
+
+    // A shell command with Shizuku's access, as infinity's rish over the link gives: {code, stdout, stderr}.
+    private fun sh(command: String, timeoutMs: Long): JSONObject {
+        shizukuReady()
+        if (rikka.shizuku.Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) throw IllegalStateException("the ntfy app has no Shizuku permission")
+        // newProcess is private in API 13 (Shizuku prefers a bound user service); this is the same remote process rish uses.
+        val m = rikka.shizuku.Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+        m.isAccessible = true
+        val p = m.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+        p.outputStream.close()
+        val out = java.io.ByteArrayOutputStream(); val err = java.io.ByteArrayOutputStream()
+        val readers = listOf(Thread { p.inputStream.copyTo(out) }, Thread { p.errorStream.copyTo(err) }).onEach { it.start() }
+        val ended = p.waitFor(timeoutMs.coerceIn(1_000, 170_000), TimeUnit.MILLISECONDS)
+        if (!ended) p.destroy()
+        readers.forEach { it.join(2_000) }
+        val cap = { b: java.io.ByteArrayOutputStream -> b.toString("UTF-8").let { if (it.length > 3_000_000) it.takeLast(3_000_000) else it } }
+        return JSONObject().put("code", if (ended) p.exitValue() else 124).put("stdout", cap(out)).put("stderr", cap(err)).put("uncertain", !ended)
     }
 
     private fun reply(c: Context, body: JSONObject) {
