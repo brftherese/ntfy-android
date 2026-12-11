@@ -108,11 +108,12 @@
                 android:theme="@style/TalkStartTheme" android:taskAffinity="io.heckel.ntfy.talk.start" />
         <service android:name=".talk.TalkService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback" />
 
-        <!-- Detail activity -->
+        <!-- Detail activity. Pebble build (own89): the keyboard stays down when a topic opens (it came up for the message bar
+             by itself and covered his cards, 2026-12-11); it comes up when he taps the box. -->
         <activity
                 android:name=".ui.DetailActivity"
                 android:parentActivityName=".ui.MainActivity"
-                android:windowSoftInputMode="adjustResize"
+                android:windowSoftInputMode="adjustResize|stateAlwaysHidden"
                 android:exported="true">
             <meta-data
                     android:name="android.support.PARENT_ACTIVITY"
