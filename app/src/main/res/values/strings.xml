@@ -226,6 +226,7 @@
 
     <!-- Detail activity: Action mode -->
     <string name="detail_action_mode_menu_delete">Delete</string>
+    <string name="detail_action_mode_menu_dumb">That\'s dumb</string>
     <string name="detail_action_mode_delete_dialog_message">
         Delete the selected notification(s) permanently?
     </string>

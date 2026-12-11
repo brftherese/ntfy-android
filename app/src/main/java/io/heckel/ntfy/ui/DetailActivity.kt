@@ -118,6 +118,10 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
 
         override fun onActionItemClicked(mode: ActionMode?, item: MenuItem): Boolean {
             return when (item.itemId) {
+                R.id.detail_action_mode_dumb -> {
+                    onDumbClick()
+                    true
+                }
                 R.id.detail_action_mode_copy -> {
                     onMultiCopyClick()
                     true
@@ -1034,6 +1038,36 @@ class DetailActivity : AppCompatActivity(), NotificationFragment.NotificationSet
                 finishActionMode()
             }
         }
+    }
+
+    /** That's dumb (own90): the selected cards go to infinity (phone event "dumb"), with what he says is wrong if he
+     *  says anything; infinity's fixer finds which judge made them and fixes the cause (infinity's src/lib/dumb-report.js). */
+    private fun onDumbClick() {
+        val ids = adapter.selected.toList()
+        val input = android.widget.EditText(this).apply {
+            hint = "What's wrong? (optional)"
+            minLines = 2
+            setPadding(48, 24, 48, 24)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("That's dumb")
+            .setView(input)
+            .setPositiveButton("Send") { _, _ ->
+                val words = input.text.toString()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val cards = org.json.JSONArray()
+                    for (id in ids) {
+                        val n = repository.getNotification(id) ?: continue
+                        cards.put(org.json.JSONObject().put("id", n.id).put("sequence_id", n.sequenceId).put("topic", subscriptionTopic)
+                            .put("title", n.title).put("message", decodeMessage(n)).put("time", n.timestamp))
+                    }
+                    io.heckel.ntfy.watch.PhoneEventLog.send("dumb", org.json.JSONObject().put("words", words).put("cards", cards))
+                    runOnUiThread { android.widget.Toast.makeText(this@DetailActivity, "Sent to infinity's fixer", android.widget.Toast.LENGTH_SHORT).show() }
+                }
+                finishActionMode()
+            }
+            .setNegativeButton("Cancel") { _, _ -> finishActionMode() }
+            .show()
     }
 
     private fun onMultiDeleteClick() {
