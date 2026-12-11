@@ -216,6 +216,17 @@ object PhoneEventLog {
             lm.requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 0L, 0f, l, android.os.Looper.getMainLooper())
             locationListener = l
         }.onFailure { Log.w(TAG, "location: ${it.message}") }
+        // own84: this app was updated (or first started at this build): infinity is told by the app itself, since its
+        // phone watch can miss the install (its loop ended during own83's, so the new build went unnoticed).
+        runCatching {
+            val info = app.packageManager.getPackageInfo(app.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            val prefs = app.getSharedPreferences("infinity_phone_events", Context.MODE_PRIVATE)
+            if (prefs.getLong("reported_version", -1L) != code) {
+                send("update", org.json.JSONObject().put("package", app.packageName).put("version_code", code).put("version_name", info.versionName ?: ""))
+                prefs.edit().putLong("reported_version", code).apply()
+            }
+        }.onFailure { Log.w(TAG, "update: ${it.message}") }
         note("ready")
     }
 

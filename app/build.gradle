@@ -8,6 +8,9 @@ apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 apply plugin: 'com.google.gms.google-services'
 
+// Pebble build: the own build number (versionNameSuffix -pebble-own<N>, versionCode).
+def pebbleOwn = 84
+
 android {
     namespace "io.heckel.ntfy"
     compileSdkVersion 36
@@ -17,7 +20,9 @@ android {
         minSdkVersion 26
         targetSdkVersion 36
 
-        versionCode 124
+        // Pebble build: each own build has its own code (upstream's × 1000 + the own number), so infinity's app-update
+        // watch, which compares version codes, sees every new build (all were 124 until own83).
+        versionCode 124 * 1000 + pebbleOwn
         versionName "1.25.3"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -53,7 +58,7 @@ android {
             shrinkResources false
             debuggable false
             applicationIdSuffix ".pebble"
-            versionNameSuffix "-pebble-own82"
+            versionNameSuffix "-pebble-own${pebbleOwn}"
             // His own key (kept outside the repo): the generic Android Debug certificate,
             // with the ability to install .apk attachments, is what Play Protect flagged.
             // A release must fail signing if his key is unavailable; never substitute another key.
