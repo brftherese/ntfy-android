@@ -159,8 +159,11 @@ object PhoneEventLog {
                     val t = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) "wifi" else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) "cell" else "other"
                     if (t != lastTransport) { lastTransport = t; note("network") }
                     if (t == "wifi") {
-                        val ssid = (if (Build.VERSION.SDK_INT >= 29) caps.transportInfo as? android.net.wifi.WifiInfo else null)?.ssid
-                        if (ssid != null && ssid != android.net.wifi.WifiManager.UNKNOWN_SSID) wifi(ssid.removeSurrounding("\""), true)
+                        val known = { x: String? -> x?.takeIf { it.isNotBlank() && it != android.net.wifi.WifiManager.UNKNOWN_SSID } }
+                        // The callback's own copy, else Wi-Fi's (the callback's came back hidden on his Pixel, 2026-12-10).
+                        val ssid = known((if (Build.VERSION.SDK_INT >= 29) caps.transportInfo as? android.net.wifi.WifiInfo else null)?.ssid)
+                            ?: known(runCatching { @Suppress("DEPRECATION") app.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo.ssid }.getOrNull())
+                        if (ssid != null) wifi(ssid.removeSurrounding("\""), true) else Log.i(TAG, "wifi name hidden")
                     } else wifi(null, true)
                 }
             }
