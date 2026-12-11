@@ -182,7 +182,15 @@ object PhoneEventLog {
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) {
                 val tm = app.getSystemService(TelephonyManager::class.java)
-                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener, TelephonyCallback.ServiceStateListener {
+                    // The cell service (own80): in or out of service, sent only when that changes; infinity's cell watch reads.
+                    private var lastService = -1
+                    override fun onServiceStateChanged(ss: android.telephony.ServiceState) {
+                        if (ss.state == lastService) return
+                        lastService = ss.state
+                        note("cell")
+                        send("cell", org.json.JSONObject().put("inService", ss.state == android.telephony.ServiceState.STATE_IN_SERVICE).put("state", ss.state))
+                    }
                     override fun onCallStateChanged(state: Int) {
                         note("call")
                         send("call", org.json.JSONObject().put("state", when (state) { TelephonyManager.CALL_STATE_RINGING -> "ringing"; TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"; else -> "idle" }))
